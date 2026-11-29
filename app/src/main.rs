@@ -8,6 +8,7 @@ mod ui;
 mod worker;
 
 use deox_core::delete::{launch_uninstaller, DeleteReport, Outcome};
+use deox_core::ignore::{default_ignore_path, Ignored};
 use deox_core::report::{Category, Confidence, Finding, Report};
 use deox_core::scan::Cancel;
 use deox_core::treemap::{FolderTree, LiveTree};
@@ -49,7 +50,10 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             configure_theme(&cc.egui_ctx);
-            Ok(Box::new(DeoxApp::new(cc.egui_ctx.clone())))
+            let mut app = DeoxApp::new(cc.egui_ctx.clone());
+            // Set here and not in `new`, so that tests never touch the user's own list.
+            app.use_ignore_file(default_ignore_path());
+            Ok(Box::new(app))
         }),
     )
 }
@@ -160,6 +164,10 @@ struct DeoxApp {
     dry_run: bool,
     last_delete: Option<(DeleteReport, bool)>,
     pending_uninstall: Option<usize>,
+    /// The file that keeps the ignored paths, and the paths in it.
+    ignore_file: Option<PathBuf>,
+    ignored: Ignored,
+    show_ignored: bool,
     error: Option<String>,
 }
 
@@ -239,6 +247,9 @@ impl DeoxApp {
             dry_run: true,
             last_delete: None,
             pending_uninstall: None,
+            ignore_file: None,
+            ignored: Ignored::default(),
+            show_ignored: false,
             error: None,
         }
     }
@@ -275,11 +286,48 @@ impl DeoxApp {
         self.results = None;
         self.rows.clear();
         self.selected.clear();
-        worker::spawn_analysis(root, self.cancel.clone(), live, self.notifier());
+        worker::spawn_analysis(root, self.ignore_file.clone(), self.cancel.clone(), live, self.notifier());
     }
 
     fn modal_open(&self) -> bool {
-        self.confirm_delete || self.last_delete.is_some() || self.pending_uninstall.is_some() || self.error.is_some()
+        self.confirm_delete
+            || self.last_delete.is_some()
+            || self.pending_uninstall.is_some()
+            || self.show_ignored
+            || self.error.is_some()
+    }
+
+    /// Where the ignored paths are kept, and what is there now.
+    fn use_ignore_file(&mut self, file: Option<PathBuf>) {
+        match file.as_deref().map(Ignored::load).transpose() {
+            Ok(list) => self.ignored = list.unwrap_or_default(),
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+        self.ignore_file = file;
+    }
+
+    /// Applies `change` to the list on disk. The file is read again first, so a list that cannot
+    /// be read is never overwritten. Returns whether the change was saved.
+    fn change_ignored(&mut self, change: impl FnOnce(&mut Ignored) -> anyhow::Result<()>) -> bool {
+        let Some(file) = &self.ignore_file else {
+            self.error = Some("Deox can't find a folder for the list of ignored paths.".into());
+            return false;
+        };
+        let changed = Ignored::load(file).and_then(|mut list| {
+            change(&mut list)?;
+            list.save(file)?;
+            Ok(list)
+        });
+        match changed {
+            Ok(list) => {
+                self.ignored = list;
+                true
+            }
+            Err(e) => {
+                self.error = Some(format!("{e:#}"));
+                false
+            }
+        }
     }
 
     fn begin_delete(&mut self, findings: Vec<Finding>, dry_run: bool) {
@@ -413,25 +461,45 @@ impl DeoxApp {
 
     /// Removes findings that are gone from disk and keeps the rest selected as before.
     fn drop_findings(&mut self, gone: &HashSet<PathBuf>) {
+        // What was inside a moved folder is gone with it.
+        self.update_results(gone, |findings| findings.retain(|f| !f.path.ancestors().any(|a| gone.contains(a))));
+        self.directory.tree_rebuilt();
+    }
+
+    /// Narrows the findings with `narrow`, keeping the others selected as before, takes `gone` out
+    /// of the scanned files and redraws the totals.
+    fn update_results(&mut self, gone: &HashSet<PathBuf>, narrow: impl FnOnce(&mut Vec<Finding>)) {
         let Some(mut results) = self.results.take() else { return };
         let keep_selected: HashSet<PathBuf> =
             self.selected.iter().filter_map(|i| results.report.findings.get(*i)).map(|f| f.path.clone()).collect();
-        // What was inside a moved folder is gone with it.
-        let findings: Vec<Finding> =
-            results.report.findings.into_iter().filter(|f| !f.path.ancestors().any(|a| gone.contains(a))).collect();
+        let mut findings = results.report.findings;
+        narrow(&mut findings);
         self.selected =
             findings.iter().enumerate().filter(|(_, f)| keep_selected.contains(&f.path)).map(|(i, _)| i).collect();
         if let Some(Scanned { index, tree }) = &mut results.scanned {
             // shortcut: rebuilt on the window's thread, about 0.4 s for 680,000 files; move it to
             // the worker if the pause after a move becomes noticeable.
-            index.remove(&gone.iter().map(PathBuf::as_path).collect());
+            if !gone.is_empty() {
+                index.remove(&gone.iter().map(PathBuf::as_path).collect());
+            }
             *tree = FolderTree::build(index, &findings);
             self.file_types.tree_rebuilt(tree);
         }
         self.map.tree_rebuilt();
-        self.directory.tree_rebuilt();
         self.results = Some(Results::new(findings, results.files, results.unreadable, results.scanned));
         self.rebuild_rows();
+    }
+
+    /// Remembers `path` as one to leave alone and takes its suggestions off the screen.
+    fn ignore(&mut self, path: &std::path::Path) {
+        if !self.change_ignored(|list| list.add(path)) {
+            return;
+        }
+        let ignored = std::mem::take(&mut self.ignored);
+        self.update_results(&HashSet::new(), |findings| ignored.filter(findings));
+        self.ignored = ignored;
+        // The files are the same, so the tree keeps its place and only reads the flags again.
+        self.directory.flags_changed();
     }
 
     fn selected_findings(&self) -> Vec<Finding> {
@@ -819,6 +887,14 @@ impl DeoxApp {
                 self.filter.clear();
                 filter_changed = true;
             }
+            let ignored = self.ignored.paths().len();
+            if ignored > 0 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(format!("Ignored paths ({ignored})")).clicked() {
+                        self.show_ignored = true;
+                    }
+                });
+            }
         });
         let select_visible = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A)) && !ui.ctx().egui_wants_keyboard_input();
         if self.rows.is_empty() && !self.filter.trim().is_empty() {
@@ -941,7 +1017,8 @@ impl DeoxApp {
                                     locate = Some(*i);
                                     ui.close();
                                 }
-                                if let Some(chosen) = actions::location_buttons(ui, &finding.path) {
+                                let chosen = actions::location_buttons(ui, &finding.path);
+                                if let Some(chosen) = actions::ignore_button(ui, &finding.path).or(chosen) {
                                     action = Some(chosen);
                                     ui.close();
                                 }
@@ -1104,6 +1181,7 @@ impl DeoxApp {
                 }
             }
             Action::CopyPath(path) => self.ctx.copy_text(path.display().to_string()),
+            Action::Ignore(path) => self.ignore(&path),
             Action::ShowInCleanup(path) => {
                 self.filter = path;
                 self.tab = Tab::Cleanup;
@@ -1131,7 +1209,47 @@ impl DeoxApp {
         }
         self.delete_report_dialog(ctx, escape);
         self.uninstall_dialog(ctx, escape);
+        if self.show_ignored {
+            self.ignored_dialog(ctx, escape);
+        }
         self.error_dialog(ctx, escape);
+    }
+
+    fn ignored_dialog(&mut self, ctx: &egui::Context, escape: bool) {
+        let mut forget = None;
+        let mut close = false;
+        egui::Window::new("Ignored paths").collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_width(dialog_width(ctx, 640.0));
+            ui.label("Nothing at or below these paths is suggested, and neither is a folder that holds one.");
+            ui.label(RichText::new("Scan again to see suggestions for a path you stop ignoring.").weak());
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for path in self.ignored.paths() {
+                    ui.horizontal(|ui| {
+                        // The button comes first so that a long path cannot push it out of the window.
+                        if ui.button("Stop ignoring").clicked() {
+                            forget = Some(path.clone());
+                        }
+                        let text = path.display().to_string();
+                        ui.add(egui::Label::new(&text).truncate()).on_hover_text(text);
+                    });
+                }
+                if self.ignored.paths().is_empty() {
+                    ui.label("No path is ignored.");
+                }
+            });
+            ui.add_space(6.0);
+            close = ui.button("Close").clicked();
+        });
+        if let Some(path) = forget {
+            self.change_ignored(|list| {
+                list.remove(&path);
+                Ok(())
+            });
+        }
+        if close || escape {
+            self.show_ignored = false;
+        }
     }
 
     fn confirm_delete_dialog(&mut self, ctx: &egui::Context, escape: bool) {

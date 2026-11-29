@@ -3,13 +3,14 @@
 use deox_core::delete::{default_log_path, delete_with_progress, DeleteReport};
 use eframe::egui;
 use deox_core::dupes::find_duplicates;
+use deox_core::ignore::Ignored;
 use deox_core::orphans::find_orphaned_appdata;
 use deox_core::programs::{installed_programs, AppxRegistry, BloatwareList, WindowsRegistry};
 use deox_core::report::{add_duplicates, Finding};
 use deox_core::rules::Rules;
 use deox_core::scan::{scan_with_folders, Cancel, Index};
 use deox_core::treemap::{FolderTree, LiveTree};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -82,8 +83,14 @@ fn run_job(notify: Notifier, job: impl FnOnce(&Notifier) + Send + 'static) {
     });
 }
 
-pub fn spawn_analysis(root: PathBuf, cancel: Arc<Cancel>, live: Arc<Mutex<LiveTree>>, notify: Notifier) {
-    run_job(notify, move |notify| match analyze(&root, &cancel, &live, notify) {
+pub fn spawn_analysis(
+    root: PathBuf,
+    ignore_file: Option<PathBuf>,
+    cancel: Arc<Cancel>,
+    live: Arc<Mutex<LiveTree>>,
+    notify: Notifier,
+) {
+    run_job(notify, move |notify| match analyze(&root, ignore_file.as_deref(), &cancel, &live, notify) {
         Ok(analysis) => notify.send(Msg::Analysis(Box::new(analysis))),
         Err(e) => notify.send(Msg::Failed(format!("The scan could not finish: {e:#}"))),
     });
@@ -117,7 +124,15 @@ fn largest_folders(live: &Mutex<LiveTree>) -> Vec<(String, u64)> {
     children.into_iter().filter(|c| c.1 > 0).map(|(id, size)| (tree.node(id).name.clone(), size)).collect()
 }
 
-fn analyze(root: &std::path::Path, cancel: &Cancel, live: &Mutex<LiveTree>, notify: &Notifier) -> anyhow::Result<Analysis> {
+fn analyze(
+    root: &Path,
+    ignore_file: Option<&Path>,
+    cancel: &Cancel,
+    live: &Mutex<LiveTree>,
+    notify: &Notifier,
+) -> anyhow::Result<Analysis> {
+    // Read first: if the list cannot be read, nothing may be suggested.
+    let ignored = ignore_file.map(Ignored::load).transpose()?.unwrap_or_default();
     notify.send(Msg::Status("Step 1 of 4: scanning files…".into()));
     let mut last_folder_sent = Instant::now();
     let mut last_sums_sent = Instant::now();
@@ -173,6 +188,7 @@ fn analyze(root: &std::path::Path, cancel: &Cancel, live: &Mutex<LiveTree>, noti
     programs.extend(installed_programs(&AppxRegistry));
     findings.extend(find_orphaned_appdata(root, &index, &programs, &findings, SystemTime::now()));
     findings.extend(BloatwareList::builtin()?.evaluate(&programs));
+    ignored.filter(&mut findings);
 
     let tree = FolderTree::build(&index, &findings);
     Ok(Analysis { findings, files, unreadable, cancelled: false, scanned: Some(Scanned { index, tree }) })

@@ -10,6 +10,8 @@ Results open in **Disk Explorer**. Above is a directory tree of every folder and
 
 Browser caches are covered for the profiles of Chrome, Edge, Brave and Vivaldi, for Opera and for Firefox. Only cache folders are suggested: bookmarks, passwords, history and website data are left alone.
 
+*Ignore this path* (right click, or the button under the map) takes a file or folder out of the suggestions, now and in later scans, along with any folder that holds it. The list is kept in `%LOCALAPPDATA%\Deox\data\ignored.txt`; *Ignored paths* in the Cleanup tab shows it and takes entries back.
+
 ## Safety levels
 
 | Level | Meaning |

@@ -17,6 +17,8 @@ pub(crate) enum Action {
     ClearHere(PathBuf),
     OpenInExplorer(PathBuf),
     CopyPath(PathBuf),
+    /// Never suggest anything at or below this path.
+    Ignore(PathBuf),
 }
 
 /// Buttons that concern the suggestions at and below `path`.
@@ -44,12 +46,20 @@ pub(crate) fn location_buttons(ui: &mut egui::Ui, path: &Path) -> Option<Action>
     chosen
 }
 
+/// The button that takes `path` out of the suggestions, now and in later scans.
+pub(crate) fn ignore_button(ui: &mut egui::Ui, path: &Path) -> Option<Action> {
+    let button = ui.button("Ignore this path");
+    let hint = "Nothing here is suggested again. Undo it from the Cleanup tab.";
+    button.on_hover_text(hint).clicked().then(|| Action::Ignore(path.to_path_buf()))
+}
+
 /// The context menu of an entry in the explorer.
 pub(crate) fn entry_menu(ui: &mut egui::Ui, path: &Path) -> Option<Action> {
     let mut chosen = cleanup_buttons(ui, path);
     if ui.button("Clear selection here").clicked() {
         chosen = Some(Action::ClearHere(path.to_path_buf()));
     }
+    chosen = ignore_button(ui, path).or(chosen);
     ui.separator();
     chosen = location_buttons(ui, path).or(chosen);
     if chosen.is_some() {

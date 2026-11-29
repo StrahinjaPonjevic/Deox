@@ -1,4 +1,4 @@
-use crate::actions::{cleanup_buttons, entry_menu, location_buttons, Action};
+use crate::actions::{cleanup_buttons, entry_menu, ignore_button, location_buttons, Action};
 use crate::extensions::FileTypes;
 use crate::ui::{confidence_tag, human, items};
 use deox_core::report::{Confidence, Report};
@@ -621,6 +621,7 @@ pub(crate) fn map_view(
         }
         ui.separator();
         action = location_buttons(ui, &focus_path).or(action.take());
+        action = ignore_button(ui, &focus_path).or(action.take());
     });
     action
 }

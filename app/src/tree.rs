@@ -72,6 +72,11 @@ impl TreeState {
         self.followed = None;
     }
 
+    /// Which entries are covered by a suggestion has changed, while the files have not.
+    pub(crate) fn flags_changed(&mut self) {
+        self.stale = true;
+    }
+
     /// Selects what the map shows, when the map has moved since the last call: its picked
     /// rectangle, or else its folder.
     pub(crate) fn follow(&mut self, shown: (usize, Option<Pick>), index: &Index, tree: &FolderTree) {

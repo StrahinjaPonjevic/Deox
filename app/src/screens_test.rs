@@ -732,3 +732,84 @@ fn a_scan_that_covers_windows_says_that_totals_can_exceed_the_drive() {
         assert_eq!(h.query_by_label_contains("Hard links").is_some(), expected, "{root}");
     }
 }
+
+/// The Cleanup tab of the demo, keeping ignored paths in a folder of its own.
+fn ignoring_harness() -> (Harness<'static, DeoxApp>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("ignored.txt");
+    let mut h = cleanup_harness(WIDE);
+    h.state_mut().use_ignore_file(Some(file));
+    h.run();
+    (h, dir)
+}
+
+fn saved(dir: &tempfile::TempDir) -> String {
+    fs::read_to_string(dir.path().join("ignored.txt")).unwrap_or_default()
+}
+
+#[test]
+fn an_ignored_path_leaves_the_suggestions_until_it_is_no_longer_ignored() {
+    let _gpu = gpu();
+    let (mut h, dir) = ignoring_harness();
+    assert!(h.query_by_label_contains("Ignored paths").is_none());
+    let before = h.state().selected.len();
+
+    h.get_by_label("Chrome").click_secondary();
+    h.run();
+    h.get_by_label("Ignore this path").click();
+    shot(&mut h, "cleanup_ignored");
+
+    assert_eq!(saved(&dir).trim(), r"C:\Demo\Cache/Chrome");
+    let state = h.state();
+    let report = &state.results.as_ref().unwrap().report;
+    assert_eq!(report.findings.len(), 3);
+    assert!(report.findings.iter().all(|f| !f.path.ends_with("Chrome")));
+    assert_eq!(state.selected.len(), before - 1, "the others stay selected as before");
+    assert!(h.query_by_label_contains("Cleanup (3 · ").is_some());
+
+    h.get_by_label("Ignored paths (1)").click();
+    shot(&mut h, "ignored_dialog");
+    h.get_by_label("Stop ignoring").click();
+    h.run();
+    assert_eq!(saved(&dir), "");
+    assert!(h.query_by_label("No path is ignored.").is_some());
+    h.get_by_label("Close").click();
+    h.run();
+    assert!(!h.state().show_ignored);
+}
+
+#[test]
+fn ignoring_a_folder_in_the_explorer_covers_what_is_inside() {
+    let _gpu = gpu();
+    let (mut h, dir) = ignoring_harness();
+    h.state_mut().tab = Tab::Explorer;
+    h.run();
+    h.get_by_label_contains("Cache, ").click();
+    h.run();
+
+    h.get_by_label("Ignore this path").click();
+    h.run();
+
+    assert_eq!(saved(&dir).trim(), r"C:\Demo\Cache");
+    let state = h.state();
+    assert_eq!(state.results.as_ref().unwrap().report.findings.len(), 3, "the Chrome cache lies inside");
+    assert_eq!(state.directory.selected, Entry::Folder(folder_id(state, r"C:\Demo\Cache")), "the tree keeps its place");
+    assert!(state.results.as_ref().unwrap().tree().unwrap().node(FolderTree::ROOT).safe < 3_000_000);
+}
+
+#[test]
+fn a_list_that_cannot_be_read_is_reported_and_left_alone() {
+    let _gpu = gpu();
+    let (mut h, dir) = ignoring_harness();
+    let damaged = [0xFF, 0xFE, 0xFD];
+    fs::write(dir.path().join("ignored.txt"), damaged).unwrap();
+
+    h.get_by_label("Chrome").click_secondary();
+    h.run();
+    h.get_by_label("Ignore this path").click();
+    h.run();
+
+    assert!(h.state().error.as_deref().is_some_and(|e| e.contains("cannot read the ignored paths")));
+    assert_eq!(h.state().results.as_ref().unwrap().report.findings.len(), 4);
+    assert_eq!(fs::read(dir.path().join("ignored.txt")).unwrap(), damaged);
+}

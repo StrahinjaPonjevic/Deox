@@ -1,5 +1,6 @@
 pub mod delete;
 pub mod dupes;
+pub mod ignore;
 mod listing;
 pub mod orphans;
 pub mod programs;

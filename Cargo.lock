@@ -798,6 +798,7 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "rfd",
+ "tempfile",
 ]
 
 [[package]]

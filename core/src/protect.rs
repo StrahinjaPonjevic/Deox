@@ -174,7 +174,8 @@ fn zones() -> &'static Zones {
     })
 }
 
-fn key_of(path: &Path) -> Key {
+/// The path as lowercase components, for comparisons that ignore letter case.
+pub(crate) fn key_of(path: &Path) -> Vec<String> {
     path.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect()
 }
 

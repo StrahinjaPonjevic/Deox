@@ -7,7 +7,6 @@ use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, SystemTime};
 
 use crate::listing::{read_folder, Entry};
-use crate::protect::is_skippable_dir;
 
 /// Cooperative control of a running job, safe to share between threads. A job can be cancelled,
 /// and a scan or duplicate search can also be paused and resumed.
@@ -212,27 +211,17 @@ pub fn scan(root: &Path, cancel: &Cancel, progress: impl FnMut(u64, u64, &Path, 
 }
 
 /// Like [`scan`], and also calls `on_folder` with every folder the walk enters.
-/// Protected folders that cannot yield findings are not entered (see [`is_skippable_dir`]).
-pub fn scan_with_folders(
-    root: &Path,
-    cancel: &Cancel,
-    progress: impl FnMut(u64, u64, &Path, u64),
-    on_folder: impl FnMut(&Path),
-) -> Index {
-    walk(root, cancel, progress, on_folder, is_skippable_dir)
-}
-
-/// The walk behind [`scan_with_folders`], with the folder-skipping rule passed in.
-/// The root itself is never skipped, only folders below it.
+///
+/// Every folder is entered, protected ones too: they take space like any other. What may be
+/// removed is decided afterwards, by the rules and by [`crate::protect`].
 ///
 /// Folders are read in parallel, so their order differs between runs. The callbacks run on the
 /// calling thread.
-pub fn walk(
+pub fn scan_with_folders(
     root: &Path,
     cancel: &Cancel,
     mut progress: impl FnMut(u64, u64, &Path, u64),
     mut on_folder: impl FnMut(&Path),
-    skip: fn(&Path) -> bool,
 ) -> Index {
     let mut builder = IndexBuilder::new(root);
     // A link given as the root is not followed either.
@@ -242,7 +231,7 @@ pub fn walk(
     let mut bytes = 0u64;
     let (sender, listings) = mpsc::channel();
     std::thread::scope(|threads| {
-        threads.spawn(move || rayon::scope(|pool| read_tree(pool, root.to_path_buf(), cancel, skip, sender)));
+        threads.spawn(move || rayon::scope(|pool| read_tree(pool, root.to_path_buf(), cancel, sender)));
         // Only this thread touches the index; the workers just read folders.
         for listing in listings {
             cancel.wait_while_paused();
@@ -279,32 +268,23 @@ pub fn walk(
 struct Listing {
     path: PathBuf,
     files: Vec<Entry>,
-    /// Subfolders that will be read too.
+    /// Subfolders, which will be read too.
     folders: Vec<PathBuf>,
     error: Option<io::Error>,
 }
 
 /// Reads `path` and queues its subfolders on the pool.
-fn read_tree<'s>(
-    pool: &rayon::Scope<'s>,
-    path: PathBuf,
-    cancel: &'s Cancel,
-    skip: fn(&Path) -> bool,
-    sender: Sender<Listing>,
-) {
+fn read_tree<'s>(pool: &rayon::Scope<'s>, path: PathBuf, cancel: &'s Cancel, sender: Sender<Listing>) {
     cancel.wait_while_paused();
     if cancel.is_cancelled() {
         return;
     }
     let (mut files, mut folders) = (Vec::new(), Vec::new());
     let error = read_folder(&path, cancel, |entry| {
-        if !entry.is_dir {
+        if entry.is_dir {
+            folders.push(path.join(&entry.name));
+        } else {
             files.push(entry);
-            return;
-        }
-        let folder = path.join(&entry.name);
-        if !skip(&folder) {
-            folders.push(folder);
         }
     })
     .err();
@@ -315,6 +295,6 @@ fn read_tree<'s>(
     }
     for folder in subfolders {
         let sender = sender.clone();
-        pool.spawn(move |pool| read_tree(pool, folder, cancel, skip, sender));
+        pool.spawn(move |pool| read_tree(pool, folder, cancel, sender));
     }
 }

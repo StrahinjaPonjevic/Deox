@@ -101,10 +101,11 @@ fn is_protected_resolved(path: &Path) -> bool {
     zones.protected.iter().chain(&zones.personal).any(|z| starts_with(&key, z))
 }
 
-/// Returns `true` if a scan can skip this directory: it is protected, holds no personal
-/// files whose duplicates are shown, and has no allowed cache below it.
+/// Returns `true` for a folder of Windows or of programs: it is protected, holds no personal
+/// files whose duplicates are shown, and has no allowed cache below it. Nothing in it can be
+/// offered, so there is no reason to compare its files.
 /// Cheaper than [`is_protected`] (no canonicalization) and errs towards `false`.
-pub fn is_skippable_dir(path: &Path) -> bool {
+pub fn is_system_dir(path: &Path) -> bool {
     let key = key_of(path);
     if key.len() <= 2 {
         return false;

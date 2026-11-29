@@ -1,4 +1,4 @@
-use deox_core::protect::{is_protected, is_reserved_appdata_dir, is_skippable_dir};
+use deox_core::protect::{is_protected, is_reserved_appdata_dir, is_system_dir};
 use std::path::{Path, PathBuf};
 
 fn env(name: &str) -> PathBuf {
@@ -52,7 +52,7 @@ fn allowlisted_cache_dirs_expose_only_their_contents() {
 }
 
 #[test]
-fn scan_skips_protected_dirs_without_allowed_caches_or_personal_files() {
+fn system_dirs_are_protected_ones_without_allowed_caches_or_personal_files() {
     let roaming = env("APPDATA");
     let home = env("USERPROFILE");
     for dir in [
@@ -63,7 +63,7 @@ fn scan_skips_protected_dirs_without_allowed_caches_or_personal_files() {
         roaming.join(r"Discord\Local Storage"),
         home.join(".ssh"),
     ] {
-        assert!(is_skippable_dir(&dir), "{dir:?}");
+        assert!(is_system_dir(&dir), "{dir:?}");
     }
     for dir in [
         PathBuf::from(r"C:\Windows"),
@@ -80,7 +80,7 @@ fn scan_skips_protected_dirs_without_allowed_caches_or_personal_files() {
         home.join(r"Pictures\Trip"),
         std::env::temp_dir().join("work"),
     ] {
-        assert!(!is_skippable_dir(&dir), "{dir:?}");
+        assert!(!is_system_dir(&dir), "{dir:?}");
     }
 }
 

@@ -3,7 +3,7 @@
 
 use crate::protect::is_protected;
 use crate::report::{Category, Confidence, Finding};
-use crate::scan::{walk, Cancel};
+use crate::scan::{scan, Cancel};
 use anyhow::{anyhow, bail, Context, Result};
 use directories::ProjectDirs;
 use std::fs::{self, OpenOptions};
@@ -217,7 +217,7 @@ fn check(finding: &Finding, dry_run: bool) -> std::result::Result<(), Outcome> {
 /// Total size of the files below `dir`, read in parallel the way the scan reads them, so links
 /// are skipped. `None` if anything cannot be read, which counts as a change.
 fn dir_size(dir: &Path) -> Option<u64> {
-    let everything = walk(dir, &Cancel::default(), |_, _, _, _| {}, |_| {}, |_| false);
+    let everything = scan(dir, &Cancel::default(), |_, _, _, _| {});
     everything.errors.is_empty().then(|| everything.files.iter().map(|f| f.size).sum())
 }
 

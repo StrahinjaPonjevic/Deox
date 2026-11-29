@@ -721,3 +721,14 @@ fn a_scan_is_paused_and_resumed_by_button_and_by_space() {
     assert!(h.get_by_label("Resume").accesskit_node().is_disabled());
     assert!(h.query_by_label("Cancelling…").is_some());
 }
+
+#[test]
+fn a_scan_that_covers_windows_says_that_totals_can_exceed_the_drive() {
+    let _gpu = gpu();
+    for (root, expected) in [(r"C:\", true), (r"C:\Demo", false)] {
+        let Demo { findings, scanned, files } = demo_at(Path::new(root));
+        let mut h = harness(WIDE, move |app| app.set_results(findings, files, 0, Some(scanned)));
+        h.run();
+        assert_eq!(h.query_by_label_contains("Hard links").is_some(), expected, "{root}");
+    }
+}

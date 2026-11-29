@@ -1,4 +1,4 @@
-use crate::protect::ScanGuard;
+use crate::protect::{is_system_dir, ScanGuard};
 use crate::report::{Category, Confidence, Finding};
 use crate::scan::{is_dot_name, Cancel, FileEntry, Index, ScanError};
 use blake3::{Hash, Hasher};
@@ -49,10 +49,13 @@ pub fn find_duplicates(
     let errors = Mutex::new(Vec::new());
 
     let mut by_size: HashMap<u64, Vec<&FileEntry>> = HashMap::new();
-    // Copies a tool keeps under dot names (`.git`, editor extensions) are not spare copies.
+    // Copies a tool keeps under dot names (`.git`, editor extensions) are not spare copies, and
+    // neither are the ones Windows and programs keep in their own folders.
     let in_dot_folder = index.in_dot_folder();
+    let in_system_folder = in_system_folder(index);
     let comparable = |f: &&FileEntry| {
-        f.size > 0 && f.size >= min_size && !in_dot_folder[f.dir as usize] && !is_dot_name(&f.name)
+        let folder = f.dir as usize;
+        f.size > 0 && f.size >= min_size && !in_dot_folder[folder] && !in_system_folder[folder] && !is_dot_name(&f.name)
     };
     for file in index.files.iter().filter(comparable) {
         by_size.entry(file.size).or_default().push(file);
@@ -74,6 +77,17 @@ pub fn find_duplicates(
     let guard = ScanGuard::new(&index.root);
     let groups = full.into_iter().map(|g| group(index, &guard, g)).collect();
     Duplicates { groups, errors, cancelled: false }
+}
+
+/// For each folder in the index, whether it, or a folder between it and the scan root, belongs to
+/// Windows or to programs (see [`is_system_dir`]).
+fn in_system_folder(index: &Index) -> Vec<bool> {
+    let paths = index.dir_paths();
+    let mut inside = vec![false; paths.len()];
+    for (id, dir) in index.dirs.iter().enumerate() {
+        inside[id] = dir.parent.is_some_and(|parent| inside[parent as usize]) || is_system_dir(&paths[id]);
+    }
+    inside
 }
 
 /// Progress of one phase, reported every few hundred files.

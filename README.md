@@ -16,7 +16,7 @@ Results open in **Disk Explorer**. Above is a directory tree of every folder and
 | Review | Probably unneeded, but worth a look first; never preselected. |
 | Info | Installed programs. Deox only reports them; removal goes through the program's own uninstaller. |
 
-System and personal folders (Windows, Program Files, ProgramData, Documents, Pictures, Desktop, Videos, AppData\Roaming, OneDrive) are protected and are checked again at the moment of deletion. Links and junctions are never followed. An item that changed since the scan is skipped. Every action is appended to `%LOCALAPPDATA%\Deox\data\actions.log`.
+System and personal folders (Windows, Program Files, ProgramData, Documents, Pictures, Desktop, Videos, AppData\Roaming, OneDrive) are protected and are checked again at the moment of deletion. They are measured and shown in Disk Explorer, but nothing in them is suggested for removal, apart from a short list of caches and temporary folders. Sizes count every name of a hard-linked file, so a whole drive can add up to more than it uses. Links and junctions are never followed. An item that changed since the scan is skipped. Every action is appended to `%LOCALAPPDATA%\Deox\data\actions.log`.
 
 "Preview only" is on by default in the confirmation window: it runs every check and reports what would happen without touching anything.
 

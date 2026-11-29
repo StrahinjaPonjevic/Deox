@@ -422,7 +422,7 @@ impl DeoxApp {
         self.selected =
             findings.iter().enumerate().filter(|(_, f)| keep_selected.contains(&f.path)).map(|(i, _)| i).collect();
         if let Some(Scanned { index, tree }) = &mut results.scanned {
-            // shortcut: rebuilt on the window's thread, about 0.25 s for 420,000 files; move it to
+            // shortcut: rebuilt on the window's thread, about 0.4 s for 680,000 files; move it to
             // the worker if the pause after a move becomes noticeable.
             index.remove(&gone.iter().map(PathBuf::as_path).collect());
             *tree = FolderTree::build(index, &findings);
@@ -734,7 +734,10 @@ impl DeoxApp {
         let Some(results) = &self.results else { return };
         let (removable_count, removable_size) = removable(&results.report);
         if removable_count == 0 {
-            ui.label(format!("Scanned {} files. System folders such as Windows and Program Files are skipped.", results.files));
+            ui.label(format!(
+                "Scanned {} files. Nothing in system folders such as Windows and Program Files is ever suggested.",
+                results.files
+            ));
             ui.add_space(8.0);
             ui.label("Nothing to clean up here. Try another folder or a whole drive.");
         } else {
@@ -1347,7 +1350,20 @@ fn removable(report: &Report) -> (usize, u64) {
 fn scan_notes(ui: &mut egui::Ui, results: &Results) {
     legend_line(ui);
     let skipped = if results.unreadable > 0 { format!(" {} couldn't be read.", paths(results.unreadable)) } else { String::new() };
-    ui.label(RichText::new(format!("{} files scanned.{skipped}", results.files)).weak());
+    // Windows keeps many of its files under several names, and each name is counted.
+    let links = if results.tree().is_some_and(|tree| covers_windows(&tree.path(FolderTree::ROOT))) {
+        " Hard links count under each name, so totals can exceed the space used."
+    } else {
+        ""
+    };
+    ui.label(RichText::new(format!("{} files scanned.{skipped}{links}", results.files)).weak());
+}
+
+/// Whether the Windows folder is `root` or lies below it.
+fn covers_windows(root: &std::path::Path) -> bool {
+    let root = root.as_os_str().to_ascii_lowercase();
+    std::env::var_os("SystemRoot")
+        .is_some_and(|windows| std::path::Path::new(&windows.to_ascii_lowercase()).starts_with(root))
 }
 
 /// Indices of findings that pass the current filter and can be selected for removal (optionally within one category).

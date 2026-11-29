@@ -89,3 +89,38 @@ kind = "dir"
 path_glob = "**/.venv"
 min_age_days = 90
 reason = "Virtual environment of an inactive project; can be recreated from its requirements."
+
+# Large files that are easy to forget. They are the user's own, so they are only ever Review.
+# AppData, dot folders and node_modules hold data that applications and tools rely on.
+# Protected folders such as Documents never produce a finding.
+
+[[rule]]
+name = "Old archives and disc images"
+category = "OldLarge"
+confidence = "Review"
+path_glob = "%USERPROFILE%\\*.{iso,zip,7z,rar}"
+exclude_glob = "{%USERPROFILE%\\AppData\\*,**\\.*\\*,**\\node_modules\\*}"
+min_size_mb = 100
+min_age_days = 180
+reason = "A large archive or disc image, not changed in over six months. Check that you still need it."
+
+[[rule]]
+name = "Old virtual disks"
+category = "OldLarge"
+confidence = "Review"
+path_glob = "%USERPROFILE%\\*.{vhd,vhdx}"
+exclude_glob = "{%USERPROFILE%\\AppData\\*,**\\.*\\*,**\\node_modules\\*}"
+min_size_mb = 100
+min_age_days = 180
+reason = "A virtual disk, not changed in over six months. It can hold a whole virtual machine and every file in it."
+
+# Only files directly in Downloads: a program in a folder of its own may be in use where it is.
+[[rule]]
+name = "Old installers in Downloads"
+category = "OldLarge"
+confidence = "Review"
+path_glob = "%USERPROFILE%\\Downloads\\*.{exe,msi,msix,msixbundle}"
+exclude_glob = "%USERPROFILE%\\Downloads\\*\\*"
+min_size_mb = 100
+min_age_days = 180
+reason = "A large program or installer, not changed in over six months. An installed program keeps working without its installer."

@@ -1,5 +1,5 @@
 use deox_core::delete::{delete, delete_with_progress, launch_uninstaller, Outcome};
-use deox_core::report::{Category, Confidence, Finding, Report};
+use deox_core::report::{add_duplicates, Category, Confidence, Finding, Report};
 use deox_core::rules::Rules;
 use deox_core::scan::{scan, Cancel};
 use std::fs;
@@ -339,4 +339,29 @@ fn cancelled_run_leaves_unhandled_items_untouched() {
     assert_eq!(report.not_attempted, 1);
     assert!(report.entries.is_empty());
     assert!(file.exists());
+}
+
+#[test]
+fn an_old_large_file_that_is_also_a_spare_copy_is_listed_once() {
+    let listed = |path: &str, category| Finding { path: path.into(), category, ..finding_stub() };
+    let mut findings = vec![
+        listed(r"C:\a\kept.iso", Category::OldLarge),
+        listed(r"C:\a\copy.iso", Category::OldLarge),
+        listed(r"C:\t\copy.tmp", Category::Temp),
+    ];
+    let copies =
+        vec![listed(r"C:\a\copy.iso", Category::Duplicate), listed(r"C:\t\copy.tmp", Category::Duplicate)];
+
+    add_duplicates(&mut findings, copies);
+
+    let result: Vec<_> = findings.iter().map(|f| (f.path.to_str().unwrap(), f.category)).collect();
+    assert_eq!(
+        result,
+        [
+            (r"C:\a\kept.iso", Category::OldLarge),
+            (r"C:\t\copy.tmp", Category::Temp),
+            (r"C:\a\copy.iso", Category::Duplicate),
+            (r"C:\t\copy.tmp", Category::Duplicate),
+        ]
+    );
 }

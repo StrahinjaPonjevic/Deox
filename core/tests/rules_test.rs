@@ -189,3 +189,45 @@ fn invalid_rules_give_clear_errors() {
     assert!(err(&rule(r"%TEMP\*")).contains("unterminated"));
     assert!(format!("{:#}", Rules::from_toml(&rule("[")).err().unwrap()).contains("rule 'R'"));
 }
+
+#[test]
+fn forgotten_large_files_in_the_profile_are_offered_for_review() {
+    const BIG: u64 = 100 << 20;
+    let rules = Rules::builtin().unwrap();
+    let home = env("USERPROFILE");
+    let found = [r"Downloads\old.iso", r"Downloads\setup.exe", r"Backups\2024\photos.ZIP", r"VirtualBox VMs\win\disk.vhdx"];
+    let left = [
+        // Data of applications and tools.
+        r"AppData\Local\Docker\wsl\data.vhdx",
+        r"AppData\Local\Packages\distro\LocalState\ext4.vhdx",
+        r".android\avd\phone\sdcard.iso",
+        r"project\node_modules\pkg\binaries.zip",
+        // Programs that may be in use where they are.
+        r"Tools\portable.exe",
+        r"Downloads\SomeGame\game.exe",
+        // Protected, and a type no rule names.
+        r"Documents\old.iso",
+        r"Videos\holiday.zip",
+        r"Downloads\film.mkv",
+    ];
+    let mut files: Vec<File> = found.iter().chain(&left).map(|p| file(home.join(p), BIG, 200)).collect();
+    // Just too small, and just too recent.
+    files.push(file(home.join(r"Downloads\small.iso"), BIG - 1, 200));
+    files.push(file(home.join(r"Downloads\recent.iso"), BIG, 179));
+    // Another drive is not the user's profile.
+    let mut builder = IndexBuilder::new(r"C:\");
+    for (path, size, age) in files {
+        builder.file(&path, size, days_ago(age));
+    }
+    builder.file(&PathBuf::from(r"C:\Elsewhere\old.iso"), BIG, days_ago(200));
+
+    let findings = rules.evaluate(&builder.finish(), now());
+
+    let large: Vec<_> = findings.iter().filter(|f| f.category == Category::OldLarge).collect();
+    let mut offered: Vec<_> = large.iter().map(|f| f.path.clone()).collect();
+    offered.sort();
+    let mut expected: Vec<_> = found.iter().map(|p| home.join(p)).collect();
+    expected.sort();
+    assert_eq!(offered, expected);
+    assert!(large.iter().all(|f| f.confidence == Confidence::Review && f.modified.is_some()));
+}

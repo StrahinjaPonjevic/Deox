@@ -1,5 +1,6 @@
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -36,6 +37,14 @@ pub struct Finding {
     pub reason: String,
     /// For installed programs: the command or `ms-settings:` link that starts their removal.
     pub uninstall: Option<String>,
+}
+
+/// Adds the spare copies found by the duplicate search. A file also listed as old and large
+/// stays only as a duplicate, which says what it is a copy of, so it is not counted twice.
+pub fn add_duplicates(findings: &mut Vec<Finding>, copies: Vec<Finding>) {
+    let paths: HashSet<&Path> = copies.iter().map(|copy| copy.path.as_path()).collect();
+    findings.retain(|f| f.category != Category::OldLarge || !paths.contains(f.path.as_path()));
+    findings.extend(copies);
 }
 
 /// Findings of one category with their combined size.

@@ -2,7 +2,7 @@ use crate::protect::{resolve, ScanGuard};
 use crate::report::{Category, Confidence, Finding};
 use crate::scan::Index;
 use anyhow::{anyhow, Context, Result};
-use globset::{Glob, GlobBuilder, GlobSet, GlobSetBuilder};
+use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::env;
@@ -28,6 +28,12 @@ struct RawRule {
     kind: Kind,
     #[serde(default)]
     min_age_days: u64,
+    /// In units of 1024 × 1024 bytes.
+    #[serde(default)]
+    min_size_mb: u64,
+    /// Paths the rule leaves alone although `path_glob` matches them.
+    #[serde(default)]
+    exclude_glob: Option<String>,
     reason: String,
 }
 
@@ -45,7 +51,18 @@ struct Rule {
     category: Category,
     confidence: Confidence,
     min_age: Duration,
+    min_size: u64,
+    exclude: Option<GlobMatcher>,
     reason: String,
+}
+
+impl Rule {
+    /// Whether the conditions beyond the path glob hold: size, time of the last change, exclusion.
+    fn offers(&self, path: &Path, size: u64, changed: Option<SystemTime>, now: SystemTime) -> bool {
+        size >= self.min_size
+            && changed.is_some_and(|c| now.duration_since(c).unwrap_or_default() >= self.min_age)
+            && !self.exclude.as_ref().is_some_and(|exclude| exclude.is_match(path))
+    }
 }
 
 /// Rules of one kind, matched against a path all at once. The first that matches wins.
@@ -110,9 +127,6 @@ impl Rules {
     /// Turns an index into findings. `now` is a parameter so age checks are testable.
     /// Protected paths never produce a finding, whatever the rules say.
     pub fn evaluate(&self, index: &Index, now: SystemTime) -> Vec<Finding> {
-        let old_enough = |modified: Option<SystemTime>, rule: &Rule| {
-            modified.is_some_and(|m| now.duration_since(m).unwrap_or_default() >= rule.min_age)
-        };
         let dirs = index.dir_paths();
         let guard = ScanGuard::new(&index.root);
         let mut findings = Vec::new();
@@ -121,7 +135,7 @@ impl Rules {
             path.clone_from(&dirs[file.dir as usize]);
             path.push(&*file.name);
             if let Some(rule) = self.files.first_match(&path, &mut hits) {
-                if old_enough(file.modified, rule) && !guard.protects(&path) {
+                if rule.offers(&path, file.size, file.modified, now) && !guard.protects(&path) {
                     findings.push(finding(rule, path.clone(), file.size, file.modified));
                 }
             }
@@ -132,7 +146,7 @@ impl Rules {
         for (root, a) in find_artifacts(index, &enclosing) {
             // Active if the artifact itself or anything beside it changed recently.
             let beside = index.dirs[root].parent.and_then(|parent| outside[parent as usize]);
-            if old_enough(beside.max(a.newest), a.rule) && !guard.protects(&dirs[root]) {
+            if a.rule.offers(&dirs[root], a.size, beside.max(a.newest), now) && !guard.protects(&dirs[root]) {
                 findings.push(finding(a.rule, dirs[root].clone(), a.size, None));
             }
         }
@@ -212,19 +226,27 @@ fn finding(rule: &Rule, path: PathBuf, size: u64, modified: Option<SystemTime>) 
 }
 
 fn compile(raw: RawRule) -> Result<(Rule, Glob)> {
-    let pattern = expand(&raw.path_glob).with_context(|| format!("rule '{}'", raw.name))?;
-    let glob = GlobBuilder::new(&pattern)
-        .case_insensitive(true)
-        .build()
-        .with_context(|| format!("rule '{}': invalid path_glob '{}'", raw.name, raw.path_glob))?;
+    let glob = parse_glob(&raw.name, "path_glob", &raw.path_glob)?;
+    let exclude = raw.exclude_glob.as_deref().map(|text| parse_glob(&raw.name, "exclude_glob", text)).transpose()?;
     let rule = Rule {
         name: raw.name,
         category: raw.category,
         confidence: raw.confidence,
         min_age: Duration::from_secs(raw.min_age_days * SECS_PER_DAY),
+        min_size: raw.min_size_mb.saturating_mul(1 << 20),
+        exclude: exclude.map(|glob| glob.compile_matcher()),
         reason: raw.reason,
     };
     Ok((rule, glob))
+}
+
+/// `field` names the entry of `rule` that holds the glob, for the error message.
+fn parse_glob(rule: &str, field: &str, text: &str) -> Result<Glob> {
+    let pattern = expand(text).with_context(|| format!("rule '{rule}'"))?;
+    GlobBuilder::new(&pattern)
+        .case_insensitive(true)
+        .build()
+        .with_context(|| format!("rule '{rule}': invalid {field} '{text}'"))
 }
 
 /// Globs use `/` as the separator. Paths being matched are converted by the glob library itself.

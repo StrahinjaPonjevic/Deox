@@ -5,7 +5,7 @@ use eframe::egui;
 use deox_core::dupes::find_duplicates;
 use deox_core::orphans::find_orphaned_appdata;
 use deox_core::programs::{installed_programs, AppxRegistry, BloatwareList, WindowsRegistry};
-use deox_core::report::Finding;
+use deox_core::report::{add_duplicates, Finding};
 use deox_core::rules::Rules;
 use deox_core::scan::{scan_with_folders, Cancel, Index};
 use deox_core::treemap::{FolderTree, LiveTree};
@@ -166,7 +166,7 @@ fn analyze(root: &std::path::Path, cancel: &Cancel, live: &Mutex<LiveTree>, noti
         return Ok(cancelled(Vec::new()));
     }
     unreadable += dupes.errors.len();
-    findings.extend(dupes.groups.iter().flat_map(|g| g.findings()));
+    add_duplicates(&mut findings, dupes.groups.iter().flat_map(|g| g.findings()).collect());
 
     notify.send(Msg::Status("Step 4 of 4: reading installed programs…".into()));
     let mut programs = installed_programs(&WindowsRegistry);

@@ -32,6 +32,17 @@ pub struct Analysis {
     pub cancelled: bool,
     /// `None` when the scan was cancelled.
     pub scanned: Option<Scanned>,
+    /// Files with the user's own rules that were left out, each with the reason.
+    pub skipped_rules: Vec<String>,
+}
+
+/// Where the user's own settings are kept; `None` where there is no such folder.
+#[derive(Clone, Default)]
+pub struct UserFiles {
+    /// The list of ignored paths.
+    pub ignored: Option<PathBuf>,
+    /// The folder with the user's own rule files.
+    pub rules: Option<PathBuf>,
 }
 
 /// What a finished scan leaves behind: every file, and the totals the map is drawn from.
@@ -85,12 +96,12 @@ fn run_job(notify: Notifier, job: impl FnOnce(&Notifier) + Send + 'static) {
 
 pub fn spawn_analysis(
     root: PathBuf,
-    ignore_file: Option<PathBuf>,
+    user: UserFiles,
     cancel: Arc<Cancel>,
     live: Arc<Mutex<LiveTree>>,
     notify: Notifier,
 ) {
-    run_job(notify, move |notify| match analyze(&root, ignore_file.as_deref(), &cancel, &live, notify) {
+    run_job(notify, move |notify| match analyze(&root, &user, &cancel, &live, notify) {
         Ok(analysis) => notify.send(Msg::Analysis(Box::new(analysis))),
         Err(e) => notify.send(Msg::Failed(format!("The scan could not finish: {e:#}"))),
     });
@@ -126,13 +137,20 @@ fn largest_folders(live: &Mutex<LiveTree>) -> Vec<(String, u64)> {
 
 fn analyze(
     root: &Path,
-    ignore_file: Option<&Path>,
+    user: &UserFiles,
     cancel: &Cancel,
     live: &Mutex<LiveTree>,
     notify: &Notifier,
 ) -> anyhow::Result<Analysis> {
     // Read first: if the list cannot be read, nothing may be suggested.
-    let ignored = ignore_file.map(Ignored::load).transpose()?.unwrap_or_default();
+    let ignored = user.ignored.as_deref().map(Ignored::load).transpose()?.unwrap_or_default();
+    let (own_rules, skipped_rules) = match user.rules.as_deref() {
+        Some(folder) => {
+            let (rules, skipped) = Rules::from_user_folder(folder);
+            (Some(rules), skipped)
+        }
+        None => (None, Vec::new()),
+    };
     notify.send(Msg::Status("Step 1 of 4: scanning files…".into()));
     let mut last_folder_sent = Instant::now();
     let mut last_sums_sent = Instant::now();
@@ -162,7 +180,14 @@ fn analyze(
     );
     let files = index.files.len() as u64;
     let mut unreadable = index.errors.len();
-    let cancelled = |findings| Analysis { findings, files, unreadable, cancelled: true, scanned: None };
+    let cancelled = |findings| Analysis {
+        findings,
+        files,
+        unreadable,
+        cancelled: true,
+        scanned: None,
+        skipped_rules: Vec::new(),
+    };
     if index.cancelled {
         return Ok(cancelled(Vec::new()));
     }
@@ -172,6 +197,9 @@ fn analyze(
     notify.send(Msg::Folders(largest_folders(live)));
     notify.send(Msg::Status("Step 2 of 4: applying cleanup rules…".into()));
     let mut findings = Rules::builtin()?.evaluate(&index, SystemTime::now());
+    if let Some(rules) = &own_rules {
+        rules.add_to(&mut findings, &index, SystemTime::now());
+    }
 
     notify.send(Msg::Status("Step 3 of 4: looking for duplicate files…".into()));
     let dupes = find_duplicates(&index, cancel, MIN_DUPLICATE_SIZE, &|stage, done, total| {
@@ -191,5 +219,6 @@ fn analyze(
     ignored.filter(&mut findings);
 
     let tree = FolderTree::build(&index, &findings);
-    Ok(Analysis { findings, files, unreadable, cancelled: false, scanned: Some(Scanned { index, tree }) })
+    let scanned = Some(Scanned { index, tree });
+    Ok(Analysis { findings, files, unreadable, cancelled: false, scanned, skipped_rules })
 }

@@ -2,11 +2,13 @@ use crate::protect::{resolve, ScanGuard};
 use crate::report::{Category, Confidence, Finding};
 use crate::scan::Index;
 use anyhow::{anyhow, Context, Result};
+use directories::ProjectDirs;
 use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, OpenOptions};
+use std::io;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -117,6 +119,39 @@ pub struct Rules {
     dirs: RuleSet,
 }
 
+/// The rules of a file, ready to be combined, each with its path glob.
+#[derive(Default)]
+struct Compiled {
+    files: Vec<(Rule, Glob)>,
+    dirs: Vec<(Rule, Glob)>,
+}
+
+fn parse_rules(text: &str) -> Result<Compiled> {
+    let raw: RawFile = toml::from_str(text).context("invalid rules file")?;
+    let mut compiled = Compiled::default();
+    for rule in raw.rule {
+        match rule.kind {
+            Kind::File => compiled.files.push(compile(rule)?),
+            Kind::Dir => compiled.dirs.push(compile(rule)?),
+        }
+    }
+    Ok(compiled)
+}
+
+/// Marks a rule as the user's own: the reason says whose it is, and nothing is preselected.
+fn as_users((mut rule, glob): (Rule, Glob)) -> (Rule, Glob) {
+    if rule.confidence == Confidence::Safe {
+        rule.confidence = Confidence::Review;
+    }
+    rule.reason = format!("Your rule \"{}\": {}", rule.name, rule.reason);
+    (rule, glob)
+}
+
+/// `%LOCALAPPDATA%\Deox\data\rules`, beside the action log.
+pub fn default_rules_folder() -> Option<PathBuf> {
+    ProjectDirs::from("", "", "Deox").map(|d| d.data_local_dir().join("rules"))
+}
+
 /// A directory matched by a `dir` rule, with what lies inside it.
 struct Artifact<'a> {
     rule: &'a Rule,
@@ -131,17 +166,57 @@ impl Rules {
     }
 
     pub fn from_toml(text: &str) -> Result<Self> {
-        let raw: RawFile = toml::from_str(text).context("invalid rules file")?;
-        let (mut files, mut dirs) = (Vec::new(), Vec::new());
-        for rule in raw.rule {
-            let kind = rule.kind;
-            let compiled = compile(rule)?;
-            match kind {
-                Kind::File => files.push(compiled),
-                Kind::Dir => dirs.push(compiled),
+        Self::combine(parse_rules(text)?)
+    }
+
+    /// The user's own rules, from every `.toml` file in `folder` in the order of the file names.
+    /// A file with a mistake is left out as a whole and named in the returned messages.
+    ///
+    /// What they find is never preselected: a rule that says `Safe` counts as `Review`.
+    pub fn from_user_folder(folder: &Path) -> (Self, Vec<String>) {
+        let (mut all, mut problems) = (Compiled::default(), Vec::new());
+        let paths = fs::read_dir(folder).and_then(|entries| entries.map(|e| e.map(|e| e.path())).collect());
+        let mut paths: Vec<PathBuf> = match paths {
+            Ok(paths) => paths,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => {
+                problems.push(format!("{}: {e}", folder.display()));
+                Vec::new()
+            }
+        };
+        paths.retain(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("toml")));
+        paths.sort();
+        for path in paths {
+            let file = fs::read_to_string(&path).map_err(anyhow::Error::from).and_then(|text| parse_rules(&text));
+            match file {
+                Ok(file) => {
+                    all.files.extend(file.files.into_iter().map(as_users));
+                    all.dirs.extend(file.dirs.into_iter().map(as_users));
+                }
+                Err(e) => problems.push(format!("{}: {e:#}", path.display())),
             }
         }
-        Ok(Rules { files: RuleSet::new(files)?, dirs: RuleSet::new(dirs)? })
+        let rules = Self::combine(all).or_else(|e| {
+            problems.push(format!("{e:#}"));
+            Self::combine(Compiled::default())
+        });
+        (rules.expect("no rules always combine"), problems)
+    }
+
+    fn combine(compiled: Compiled) -> Result<Self> {
+        Ok(Rules { files: RuleSet::new(compiled.files)?, dirs: RuleSet::new(compiled.dirs)? })
+    }
+
+    /// Appends what these rules find to `findings`, leaving out the paths already listed there.
+    pub fn add_to(&self, findings: &mut Vec<Finding>, index: &Index, now: SystemTime) {
+        // Without rules there is no reason to go through every file again.
+        if self.files.rules.is_empty() && self.dirs.rules.is_empty() {
+            return;
+        }
+        let found = self.evaluate(index, now);
+        let listed: HashSet<&Path> = findings.iter().map(|f| f.path.as_path()).collect();
+        let fresh: Vec<Finding> = found.into_iter().filter(|f| !listed.contains(f.path.as_path())).collect();
+        findings.extend(fresh);
     }
 
     /// Turns an index into findings. `now` is a parameter so age checks are testable.

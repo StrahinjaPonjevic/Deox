@@ -9,6 +9,7 @@ mod worker;
 
 use deox_core::delete::{launch_uninstaller, DeleteReport, Outcome};
 use deox_core::ignore::{default_ignore_path, Ignored};
+use deox_core::rules::default_rules_folder;
 use deox_core::report::{Category, Confidence, Finding, Report};
 use deox_core::scan::Cancel;
 use deox_core::treemap::{FolderTree, LiveTree};
@@ -26,7 +27,7 @@ use ui::{
     category_name, cell, confidence_tag, configure_theme, dialog_width, disclosure_icon, human, items, legend_line, level_glyph,
     name_checkbox, paths, reclaim_strip, scan_step, share_bar, step_ticks, sweep, CHECK_W, ITEM_INDENT, REVEAL_SECS, SIZE_W, TAG_W,
 };
-use worker::{Msg, Notifier, Scanned};
+use worker::{Msg, Notifier, Scanned, UserFiles};
 
 /// Rows shown in the list of skipped items; longer lists are summarized.
 const MAX_LISTED_SKIPS: usize = 200;
@@ -51,8 +52,9 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             configure_theme(&cc.egui_ctx);
             let mut app = DeoxApp::new(cc.egui_ctx.clone());
-            // Set here and not in `new`, so that tests never touch the user's own list.
+            // Set here and not in `new`, so that tests never touch the user's own files.
             app.use_ignore_file(default_ignore_path());
+            app.rules_folder = default_rules_folder();
             Ok(Box::new(app))
         }),
     )
@@ -168,6 +170,8 @@ struct DeoxApp {
     ignore_file: Option<PathBuf>,
     ignored: Ignored,
     show_ignored: bool,
+    /// The folder with the user's own rule files.
+    rules_folder: Option<PathBuf>,
     error: Option<String>,
 }
 
@@ -250,6 +254,7 @@ impl DeoxApp {
             ignore_file: None,
             ignored: Ignored::default(),
             show_ignored: false,
+            rules_folder: None,
             error: None,
         }
     }
@@ -286,7 +291,8 @@ impl DeoxApp {
         self.results = None;
         self.rows.clear();
         self.selected.clear();
-        worker::spawn_analysis(root, self.ignore_file.clone(), self.cancel.clone(), live, self.notifier());
+        let user = UserFiles { ignored: self.ignore_file.clone(), rules: self.rules_folder.clone() };
+        worker::spawn_analysis(root, user, self.cancel.clone(), live, self.notifier());
     }
 
     fn modal_open(&self) -> bool {
@@ -439,6 +445,12 @@ impl DeoxApp {
                 } else {
                     self.status = String::new();
                     self.set_results(a.findings, a.files, a.unreadable, a.scanned);
+                    if !a.skipped_rules.is_empty() {
+                        self.error = Some(format!(
+                            "The scan finished, but some of your rule files were skipped:\n\n{}",
+                            a.skipped_rules.join("\n")
+                        ));
+                    }
                 }
             }
             Msg::Deleted(report) => {

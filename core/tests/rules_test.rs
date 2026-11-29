@@ -426,3 +426,70 @@ fn a_file_rule_cannot_ask_for_a_neighbour() {
 
     assert!(message.contains("beside_glob") && message.contains("rule 'R'"), "{message}");
 }
+
+fn rule_text(name: &str, glob: &str, more: &str) -> String {
+    format!(
+        "[[rule]]\nname = '{name}'\ncategory = 'Temp'\nconfidence = 'Safe'\npath_glob = '{glob}'\n{more}reason = 'mine'\n"
+    )
+}
+
+#[test]
+fn the_users_own_rules_add_suggestions_that_are_never_preselected() {
+    let folder = tempfile::tempdir().unwrap();
+    let write = |name: &str, text: String| std::fs::write(folder.path().join(name), text).unwrap();
+    write("a.toml", rule_text("junk", "**/*.junk", "") + &rule_text("temporary", r"%TEMP%\*", ""));
+    write("b.TOML", rule_text("scratch", "**/scratch", "kind = 'dir'\n"));
+    write("c-broken.toml", "this is not toml".into());
+    // One mistake leaves the whole file out, including its sound rules.
+    write("d-typo.toml", rule_text("fine", "**/*.fine", "") + &rule_text("typo", "**/*.x", "min_age = 3\n"));
+    write("notes.txt", "not a rule file".into());
+
+    let (own, problems) = Rules::from_user_folder(folder.path());
+
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems[0].contains("c-broken.toml"));
+    assert!(problems[1].contains("d-typo.toml") && problems[1].contains("min_age"));
+
+    let temp = real_temp().join("old.tmp");
+    let idx = index(vec![
+        file(r"C:\Data\a.junk", 1, 1),
+        file(r"C:\Data\a.fine", 1, 1),
+        file(r"C:\Data\scratch\x", 1, 1),
+        file(r"C:\Windows\System32\a.junk", 1, 1),
+        file(temp.clone(), 1, 30),
+    ]);
+    let mut findings = Rules::builtin().unwrap().evaluate(&idx, now());
+    own.add_to(&mut findings, &idx, now());
+
+    let mut listed: Vec<_> = findings.iter().map(|f| (f.path.clone(), f.rule.as_str(), f.confidence)).collect();
+    listed.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut expected = vec![
+        (PathBuf::from(r"C:\Data\a.junk"), "junk", Confidence::Review),
+        (PathBuf::from(r"C:\Data\scratch"), "scratch", Confidence::Review),
+        // Listed once, as the built-in rule judges it.
+        (temp, "User temporary files", Confidence::Safe),
+    ];
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(listed, expected);
+    let junk = findings.iter().find(|f| f.rule == "junk").unwrap();
+    assert_eq!(junk.reason, "Your rule \"junk\": mine");
+}
+
+#[test]
+fn no_rules_folder_is_normal_and_an_unreadable_one_is_reported() {
+    let folder = tempfile::tempdir().unwrap();
+
+    assert!(Rules::from_user_folder(&folder.path().join("rules")).1.is_empty());
+
+    let file = folder.path().join("rules");
+    std::fs::write(&file, b"a file where the folder should be").unwrap();
+    assert_eq!(Rules::from_user_folder(&file).1.len(), 1);
+}
+
+#[test]
+fn the_example_in_the_readme_is_a_valid_rule() {
+    let readme = include_str!("../../README.md");
+    let example = readme.split("```toml").nth(1).unwrap().split("```").next().unwrap();
+
+    Rules::from_toml(example).unwrap();
+}

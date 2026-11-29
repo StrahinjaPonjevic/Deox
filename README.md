@@ -35,14 +35,18 @@ cargo test --workspace
 
 ## Extending the rules
 
-Rules are data, not code. Edit [core/rules/categories.toml](core/rules/categories.toml) for cleanup rules and [core/rules/bloatware.toml](core/rules/bloatware.toml) for programs worth a second look, then rebuild (the files are embedded at compile time).
+Rules are data, not code.
+
+To add rules of your own without rebuilding, put `.toml` files in `%LOCALAPPDATA%\Deox\data\rules`; they are read at the start of every scan. They add to the built-in rules: where both name the same path, the built-in one counts. What your rules find is never preselected (a rule that says `Safe` counts as `Review`), protected folders stay protected, and a file with a mistake is skipped as a whole, with the reason shown after the scan.
+
+To change the built-in rules, edit [core/rules/categories.toml](core/rules/categories.toml) for cleanup rules and [core/rules/bloatware.toml](core/rules/bloatware.toml) for programs worth a second look, then rebuild (the files are embedded at compile time). Both kinds of file use the same format:
 
 ```toml
 [[rule]]
 name = "User temporary files"
 category = "Temp"            # Temp, AppCache, DevArtifact, OldLarge
 confidence = "Safe"          # Safe or Review
-path_glob = "%TEMP%\*"      # case-insensitive; * crosses folders; %VAR% expands
+path_glob = '%TEMP%\*'       # single quotes keep `\`; case-insensitive; * crosses folders
 min_age_days = 7             # leave anything touched more recently
 reason = "Shown to the user next to the item."
 ```

@@ -813,3 +813,25 @@ fn a_list_that_cannot_be_read_is_reported_and_left_alone() {
     assert_eq!(h.state().results.as_ref().unwrap().report.findings.len(), 4);
     assert_eq!(fs::read(dir.path().join("ignored.txt")).unwrap(), damaged);
 }
+
+#[test]
+fn skipped_rule_files_are_named_after_the_scan() {
+    let _gpu = gpu();
+    let Demo { findings, scanned, files } = demo();
+    let mut h = harness(WIDE, move |app| {
+        app.handle(Msg::Analysis(Box::new(worker::Analysis {
+            findings,
+            files,
+            unreadable: 0,
+            cancelled: false,
+            scanned: Some(scanned),
+            skipped_rules: vec![r"C:\rules\mine.toml: invalid rules file".into()],
+        })));
+    });
+    shot(&mut h, "skipped_rules");
+
+    assert!(h.query_by_label_contains(r"C:\rules\mine.toml").is_some());
+    h.get_by_label("Close").click();
+    h.run();
+    assert_eq!(h.state().results.as_ref().unwrap().report.findings.len(), 4, "the results are there");
+}

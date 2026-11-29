@@ -871,3 +871,27 @@ fn a_rule_switched_off_in_its_window_takes_its_suggestions_along() {
     h.run();
     assert!(h.state().rules_dialog.is_none());
 }
+
+#[test]
+fn the_quick_scan_is_offered_first_and_its_results_say_what_they_are() {
+    let _gpu = gpu();
+    let start = harness(NARROW, |_| {});
+    assert!(start.query_by_label("Start a quick scan").is_some());
+    assert_eq!(start.query_all_by_label("Quick scan").count(), 2, "the card's title, and beside Scan for later");
+
+    let Demo { findings, files, .. } = demo();
+    let mut h = harness(WIDE, move |app| app.set_results(findings, files, 0, None));
+    shot(&mut h, "quick_results");
+    assert!(h.state().tab == Tab::Cleanup);
+    assert!(h.query_by_label_contains("A quick scan, without duplicates.").is_some());
+}
+
+#[test]
+fn the_start_screen_fits_the_smallest_window_with_one_drive() {
+    let _gpu = gpu();
+    let size = egui::vec2(780.0, 520.0);
+    let mut h = harness(size, |app| app.drive_space = vec![("C:\\".into(), 500_000_000_000, 200_000_000_000)]);
+    shot(&mut h, "home_smallest");
+    let last = h.get_by_label("Scan C:").rect();
+    assert!(last.max.x <= size.x && last.max.y <= size.y, "every card is on screen: {last:?}");
+}

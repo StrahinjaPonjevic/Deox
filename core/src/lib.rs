@@ -6,6 +6,7 @@ mod listing;
 pub mod orphans;
 pub mod programs;
 pub mod protect;
+pub mod quick;
 pub mod report;
 pub mod rules;
 pub mod scan;

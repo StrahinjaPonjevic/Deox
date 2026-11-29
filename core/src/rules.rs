@@ -280,6 +280,13 @@ fn enclosing_artifacts<'r>(index: &Index, dirs: &[PathBuf], rules: &'r RuleSet) 
     }
     let mut matched: Vec<Option<&Rule>> = dirs.iter().map(|path| rules.first_match(path, &mut hits)).collect();
     require_neighbours(index, &mut matched);
+    // A folder counts only below one that was read completely: elsewhere either it, or what lies
+    // around it, is partly unknown.
+    for (matched, path) in matched.iter_mut().zip(dirs) {
+        if matched.is_some() && !index.parts.iter().any(|part| path != part && path.starts_with(part)) {
+            *matched = None;
+        }
+    }
     let in_dot_folder = index.in_dot_folder();
     let mut enclosing: Vec<Match> = Vec::with_capacity(dirs.len());
     enclosing.push(None);

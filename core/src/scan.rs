@@ -79,6 +79,9 @@ pub struct Index {
     pub files: Vec<FileEntry>,
     pub errors: Vec<ScanError>,
     pub cancelled: bool,
+    /// The folders that were read with everything below them: the root, unless only parts of it
+    /// were scanned (see [`scan_parts`]).
+    pub parts: Vec<PathBuf>,
 }
 
 impl Index {
@@ -164,7 +167,9 @@ impl IndexBuilder {
         let root = root.into();
         let ids = HashMap::from([(root.clone(), 0)]);
         let dirs = vec![DirEntry { parent: None, name: OsStr::new("").into(), removed: false }];
-        IndexBuilder { index: Index { root, dirs, files: Vec::new(), errors: Vec::new(), cancelled: false }, ids }
+        let parts = vec![root.clone()];
+        let index = Index { root, dirs, files: Vec::new(), errors: Vec::new(), cancelled: false, parts };
+        IndexBuilder { index, ids }
     }
 
     /// The position of the folder at `path`, adding it and any missing parents.
@@ -220,25 +225,48 @@ pub fn scan(root: &Path, cancel: &Cancel, progress: impl FnMut(u64, u64, &Path, 
 pub fn scan_with_folders(
     root: &Path,
     cancel: &Cancel,
+    progress: impl FnMut(u64, u64, &Path, u64),
+    on_folder: impl FnMut(&Path),
+) -> Index {
+    scan_parts(root, &[root.to_path_buf()], cancel, progress, on_folder)
+}
+
+/// Like [`scan_with_folders`], but reads only `folders` and what lies below them. The folders on
+/// the way down from `root` appear in the index without their own files.
+///
+/// # Panics
+/// If a folder is not `root` or below it. The folders must not lie inside one another.
+pub fn scan_parts(
+    root: &Path,
+    folders: &[PathBuf],
+    cancel: &Cancel,
     mut progress: impl FnMut(u64, u64, &Path, u64),
     mut on_folder: impl FnMut(&Path),
 ) -> Index {
     let mut builder = IndexBuilder::new(root);
-    // A link given as the root is not followed either.
-    if std::fs::symlink_metadata(root).is_ok_and(|m| m.is_symlink()) {
-        return builder.finish();
-    }
+    builder.index.parts = folders.to_vec();
+    // A link given as a starting folder is not followed either.
+    let starts: Vec<&PathBuf> =
+        folders.iter().filter(|f| !std::fs::symlink_metadata(f).is_ok_and(|m| m.is_symlink())).collect();
     let mut bytes = 0u64;
     let (sender, listings) = mpsc::channel();
     std::thread::scope(|threads| {
-        threads.spawn(move || rayon::scope(|pool| read_tree(pool, root.to_path_buf(), cancel, sender)));
+        threads.spawn(move || {
+            rayon::scope(|pool| {
+                for start in starts {
+                    let sender = sender.clone();
+                    pool.spawn(move |pool| read_tree(pool, start.clone(), cancel, sender));
+                }
+            })
+        });
         // Only this thread touches the index; the workers just read folders.
         for listing in listings {
             cancel.wait_while_paused();
             if cancel.is_cancelled() {
                 break;
             }
-            // Already known from its parent's listing, which always arrives first.
+            // Already known from its parent's listing, which always arrives first, unless the scan
+            // starts at this folder.
             let dir = builder.dir(&listing.path);
             on_folder(&listing.path);
             for folder in &listing.folders {

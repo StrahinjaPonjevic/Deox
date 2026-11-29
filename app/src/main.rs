@@ -10,6 +10,7 @@ mod worker;
 
 use deox_core::delete::{launch_uninstaller, DeleteReport, Outcome};
 use deox_core::ignore::{default_ignore_path, Ignored};
+use deox_core::quick::quick_areas;
 use deox_core::rules::default_rules_folder;
 use deox_core::report::{Category, Confidence, Finding, Report};
 use deox_core::scan::Cancel;
@@ -30,12 +31,14 @@ use ui::{
     category_name, cell, confidence_tag, configure_theme, dialog_width, disclosure_icon, human, items, legend_line, level_glyph,
     name_checkbox, paths, reclaim_strip, scan_step, share_bar, step_ticks, sweep, CHECK_W, ITEM_INDENT, REVEAL_SECS, SIZE_W, TAG_W,
 };
-use worker::{Msg, Notifier, Scanned, UserFiles};
+use worker::{Msg, Notifier, Scanned, Target, UserFiles};
 
 /// Rows shown in the list of skipped items; longer lists are summarized.
 const MAX_LISTED_SKIPS: usize = 200;
 /// Width of the centered column on the start screen.
 const START_COLUMN: f32 = 600.0;
+/// What a quick scan looks at, in a few words.
+const QUICK_CAPTION: &str = "Temporary files, caches and Downloads only";
 /// Height the directory tree leaves to the map and its description.
 const MAP_ROOM: f32 = 310.0;
 /// The narrowest the extension list beside the directory tree gets.
@@ -286,14 +289,29 @@ impl DeoxApp {
             ));
             return;
         }
-        self.scan_root = root.display().to_string();
+        self.begin_scan(root.display().to_string(), &root.clone(), Target::Folder(root));
+    }
+
+    /// Looks only where temporary files, caches and downloads collect.
+    fn start_quick_scan(&mut self) {
+        let areas = quick_areas();
+        let Some(drive) = areas.first().map(|area| area.root.clone()) else {
+            self.error = Some("Deox found none of the folders a quick scan looks at.".into());
+            return;
+        };
+        self.begin_scan("Quick scan".into(), &drive, Target::Parts(areas));
+    }
+
+    /// Resets the window for a new scan, headed by `title`, and starts it.
+    fn begin_scan(&mut self, title: String, root: &std::path::Path, target: Target) {
+        self.scan_root = title;
         self.cancel = Arc::new(Cancel::default());
         self.phase = Phase::Scanning;
         self.files_seen = 0;
         self.bytes_seen = 0;
         self.live_folders.clear();
         self.live_map = LiveMap::default();
-        let live = Arc::new(Mutex::new(LiveTree::new(&root)));
+        let live = Arc::new(Mutex::new(LiveTree::new(root)));
         self.live_tree = Some(live.clone());
         self.scan_folder.clear();
         self.status = "Starting scan…".into();
@@ -305,7 +323,7 @@ impl DeoxApp {
             rules: self.rules_folder.clone(),
             switched_off: self.switches_file.clone(),
         };
-        worker::spawn_analysis(root, user, self.cancel.clone(), live, self.notifier());
+        worker::spawn_analysis(target, user, self.cancel.clone(), live, self.notifier());
     }
 
     fn modal_open(&self) -> bool {
@@ -608,6 +626,10 @@ impl DeoxApp {
                     if ui.add_enabled(idle && !self.root.trim().is_empty(), egui::Button::new("Scan")).clicked() {
                         self.start_scan();
                     }
+                    let quick = ui.add_enabled(idle, egui::Button::new("Quick scan"));
+                    if quick.on_hover_text(QUICK_CAPTION).clicked() {
+                        self.start_quick_scan();
+                    }
                 }
             }
         });
@@ -669,7 +691,10 @@ impl DeoxApp {
         match self.phase {
             Phase::Scanning => self.scan_screen(ui),
             Phase::Deleting => self.deleting_screen(ui),
-            Phase::Idle if self.results.is_none() => self.start_screen(ui),
+            // With several drives the cards can be taller than a small window.
+            Phase::Idle if self.results.is_none() => {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.start_screen(ui));
+            }
             Phase::Idle => self.results_screen(ui),
         }
     }
@@ -700,24 +725,25 @@ impl DeoxApp {
         struct Place {
             title: String,
             caption: &'static str,
-            root: String,
+            /// The folder to scan; `None` for the quick scan.
+            root: Option<String>,
             space: Option<(u64, u64)>,
         }
-        let mut places = Vec::new();
+        let mut places = vec![Place { title: "Quick scan".into(), caption: QUICK_CAPTION, root: None, space: None }];
         if let Some(home) = std::env::var_os("USERPROFILE").filter(|h| PathBuf::from(h).is_dir()) {
-            let home = PathBuf::from(home).display().to_string();
+            let home = Some(PathBuf::from(home).display().to_string());
             places.push(Place { title: "Your user folder".into(), caption: "A good place to start", root: home, space: None });
         }
         for (root, total, free) in &self.drive_space {
             places.push(Place {
                 title: root.trim_end_matches('\\').into(),
                 caption: "Whole drive",
-                root: root.clone(),
+                root: Some(root.clone()),
                 space: Some((total.saturating_sub(*free), *total)),
             });
         }
         let mut chosen = None;
-        let top = ((ui.available_height() - 400.0) / 2.0).max(24.0);
+        let top = ((ui.available_height() - 500.0) / 2.0).max(24.0);
         ui.add_space(top);
         ui.horizontal(|ui| {
             let available = ui.available_width();
@@ -731,42 +757,47 @@ impl DeoxApp {
                 ui.add_space(24.0);
                 ui.spacing_mut().item_spacing = egui::vec2(16.0, 16.0);
                 let card_width = ((column - 16.0) / 2.0).floor();
-                ui.horizontal_wrapped(|ui| {
-                    for Place { title, caption, root, space } in &places {
-                        let frame = egui::Frame::group(ui.style()).inner_margin(14.0).fill(ui.visuals().faint_bg_color).show(ui, |ui| {
-                            ui.set_width(card_width - 30.0);
-                            ui.set_min_height(86.0);
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 4.0;
-                                ui.label(RichText::new(title).size(22.0));
-                                ui.label(RichText::new(*caption).weak());
-                                if let Some((used, total)) = space {
-                                    ui.add_space(6.0);
-                                    let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
-                                    let colors = &ui.visuals().widgets;
-                                    ui.painter().rect_filled(bar, 2.0, colors.noninteractive.bg_stroke.color);
-                                    let width = bar.width() * *used as f32 / (*total).max(1) as f32;
-                                    let fill = egui::Rect::from_min_size(bar.min, egui::vec2(width, bar.height()));
-                                    ui.painter().rect_filled(fill, 2.0, colors.noninteractive.fg_stroke.color.gamma_multiply(0.6));
-                                    ui.label(RichText::new(format!("{} used of {}", human(*used), human(*total))).weak());
-                                } else {
-                                    ui.add_space(6.0);
-                                    ui.add(egui::Label::new(RichText::new(root).monospace().small().weak()).truncate());
-                                }
+                // Rows of two, made here: egui cannot wrap boxes whose size it learns by drawing them.
+                for row in places.chunks(2) {
+                    ui.horizontal(|ui| {
+                        for Place { title, caption, root, space } in row {
+                            let frame = egui::Frame::group(ui.style()).inner_margin(14.0).fill(ui.visuals().faint_bg_color).show(ui, |ui| {
+                                ui.set_width(card_width - 30.0);
+                                ui.set_min_height(86.0);
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    ui.label(RichText::new(title).size(22.0));
+                                    ui.label(RichText::new(*caption).weak());
+                                    if let Some((used, total)) = space {
+                                        ui.add_space(6.0);
+                                        let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
+                                        let colors = &ui.visuals().widgets;
+                                        ui.painter().rect_filled(bar, 2.0, colors.noninteractive.bg_stroke.color);
+                                        let width = bar.width() * *used as f32 / (*total).max(1) as f32;
+                                        let fill = egui::Rect::from_min_size(bar.min, egui::vec2(width, bar.height()));
+                                        ui.painter().rect_filled(fill, 2.0, colors.noninteractive.fg_stroke.color.gamma_multiply(0.6));
+                                        ui.label(RichText::new(format!("{} used of {}", human(*used), human(*total))).weak());
+                                    } else {
+                                        ui.add_space(6.0);
+                                        let detail = root.as_deref().unwrap_or("A few seconds, without duplicates");
+                                        ui.add(egui::Label::new(RichText::new(detail).monospace().small().weak()).truncate());
+                                    }
+                                });
                             });
-                        });
-                        let rect = frame.response.rect;
-                        let click = ui.interact(rect, ui.scope_id().with(("place", root)), egui::Sense::click());
-                        click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Scan {title}")));
-                        if click.hovered() {
-                            let stroke = egui::Stroke::new(1.5, ui.visuals().selection.stroke.color);
-                            ui.painter().rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
+                            let rect = frame.response.rect;
+                            let click = ui.interact(rect, ui.scope_id().with(("place", title)), egui::Sense::click());
+                            let name = if root.is_some() { format!("Scan {title}") } else { "Start a quick scan".into() };
+                            click.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+                            if click.hovered() {
+                                let stroke = egui::Stroke::new(1.5, ui.visuals().selection.stroke.color);
+                                ui.painter().rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
+                            }
+                            if click.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                chosen = Some(root.clone());
+                            }
                         }
-                        if click.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            chosen = Some(root.clone());
-                        }
-                    }
-                });
+                    });
+                }
                 ui.add_space(20.0);
                 legend_line(ui);
                 if !self.status.is_empty() {
@@ -775,9 +806,13 @@ impl DeoxApp {
                 }
             });
         });
-        if let Some(root) = chosen {
-            self.root = root;
-            self.start_scan();
+        match chosen {
+            Some(Some(root)) => {
+                self.root = root;
+                self.start_scan();
+            }
+            Some(None) => self.start_quick_scan(),
+            None => {}
         }
     }
 
@@ -792,7 +827,7 @@ impl DeoxApp {
                 ui.selectable_value(&mut self.tab, Tab::Explorer, RichText::new("Disk Explorer").size(16.0));
             })
             .response
-            .on_disabled_hover_text("The explorer is not available for this scan.");
+            .on_disabled_hover_text("The explorer needs a scan of a folder or drive.");
             ui.selectable_value(&mut self.tab, Tab::Cleanup, RichText::new(cleanup).size(16.0));
         });
         ui.separator();
@@ -1542,7 +1577,9 @@ fn scan_notes(ui: &mut egui::Ui, results: &Results) {
     } else {
         ""
     };
-    ui.label(RichText::new(format!("{} files scanned.{skipped}{links}", results.files)).weak());
+    // Only a quick scan comes without the files it read.
+    let quick = if results.scanned.is_none() { " A quick scan, without duplicates." } else { "" };
+    ui.label(RichText::new(format!("{} files scanned.{skipped}{links}{quick}", results.files)).weak());
 }
 
 /// Whether the Windows folder is `root` or lies below it.

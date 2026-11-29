@@ -6,12 +6,13 @@ use deox_core::dupes::find_duplicates;
 use deox_core::ignore::Ignored;
 use deox_core::orphans::find_orphaned_appdata;
 use deox_core::programs::{installed_programs, AppxRegistry, BloatwareList, WindowsRegistry};
+use deox_core::quick::Area;
 use deox_core::report::{add_duplicates, Finding};
 use deox_core::rules::Rules;
-use deox_core::scan::{scan_with_folders, Cancel, Index};
+use deox_core::scan::{scan_parts, Cancel, Index};
 use deox_core::switches::SwitchedOff;
 use deox_core::treemap::{FolderTree, LiveTree};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -97,14 +98,22 @@ fn run_job(notify: Notifier, job: impl FnOnce(&Notifier) + Send + 'static) {
     });
 }
 
+/// What an analysis looks at.
+pub enum Target {
+    /// Everything in a folder or drive, with duplicates and the totals the explorer shows.
+    Folder(PathBuf),
+    /// Only these places, for a quick answer: no duplicates, nothing to explore.
+    Parts(Vec<Area>),
+}
+
 pub fn spawn_analysis(
-    root: PathBuf,
+    target: Target,
     user: UserFiles,
     cancel: Arc<Cancel>,
     live: Arc<Mutex<LiveTree>>,
     notify: Notifier,
 ) {
-    run_job(notify, move |notify| match analyze(&root, &user, &cancel, &live, notify) {
+    run_job(notify, move |notify| match analyze(target, &user, &cancel, &live, notify) {
         Ok(analysis) => notify.send(Msg::Analysis(Box::new(analysis))),
         Err(e) => notify.send(Msg::Failed(format!("The scan could not finish: {e:#}"))),
     });
@@ -139,7 +148,7 @@ fn largest_folders(live: &Mutex<LiveTree>) -> Vec<(String, u64)> {
 }
 
 fn analyze(
-    root: &Path,
+    target: Target,
     user: &UserFiles,
     cancel: &Cancel,
     live: &Mutex<LiveTree>,
@@ -155,82 +164,108 @@ fn analyze(
         }
         None => (None, Vec::new()),
     };
+    let (whole, areas) = match target {
+        Target::Folder(root) => (true, vec![Area { folders: vec![root.clone()], root }]),
+        Target::Parts(areas) => (false, areas),
+    };
     notify.send(Msg::Status("Step 1 of 4: scanning files…".into()));
     let mut last_folder_sent = Instant::now();
     let mut last_sums_sent = Instant::now();
-    let index = scan_with_folders(
-        root,
-        cancel,
-        |seen, bytes, path, size| {
-            // The window only reads this briefly, a few times a second. A panic elsewhere must not stop the scan.
-            live.lock().unwrap_or_else(|e| e.into_inner()).add(path, size);
-            // While pausing, every file is reported, so the window shows how far the scan got.
-            let pausing = cancel.is_paused();
-            if pausing || seen.is_multiple_of(512) {
-                notify.send(Msg::Progress(seen, bytes));
-            }
-            if pausing || last_sums_sent.elapsed() >= SUMS_INTERVAL {
-                last_sums_sent = Instant::now();
-                notify.send(Msg::Folders(largest_folders(live)));
-            }
-        },
-        |folder| {
-            // Folders are far more frequent than the window needs to redraw.
-            if last_folder_sent.elapsed() >= FOLDER_INTERVAL {
-                last_folder_sent = Instant::now();
-                notify.send(Msg::Folder(folder.display().to_string()));
-            }
-        },
-    );
-    let files = index.files.len() as u64;
-    let mut unreadable = index.errors.len();
-    let cancelled = |findings| Analysis {
-        findings,
+    let mut indexes: Vec<Index> = Vec::new();
+    let (mut files, mut bytes) = (0u64, 0u64);
+    for area in &areas {
+        let index = scan_parts(
+            &area.root,
+            &area.folders,
+            cancel,
+            |seen, size_so_far, path, size| {
+                // The window only reads this briefly, a few times a second. A panic elsewhere must not stop the scan.
+                live.lock().unwrap_or_else(|e| e.into_inner()).add(path, size);
+                // While pausing, every file is reported, so the window shows how far the scan got.
+                let pausing = cancel.is_paused();
+                if pausing || seen.is_multiple_of(512) {
+                    notify.send(Msg::Progress(files + seen, bytes + size_so_far));
+                }
+                if pausing || last_sums_sent.elapsed() >= SUMS_INTERVAL {
+                    last_sums_sent = Instant::now();
+                    notify.send(Msg::Folders(largest_folders(live)));
+                }
+            },
+            |folder| {
+                // Folders are far more frequent than the window needs to redraw.
+                if last_folder_sent.elapsed() >= FOLDER_INTERVAL {
+                    last_folder_sent = Instant::now();
+                    notify.send(Msg::Folder(folder.display().to_string()));
+                }
+            },
+        );
+        files += index.files.len() as u64;
+        bytes += index.files.iter().map(|f| f.size).sum::<u64>();
+        indexes.push(index);
+    }
+    let mut unreadable: usize = indexes.iter().map(|index| index.errors.len()).sum();
+    let cancelled = |unreadable| Analysis {
+        findings: Vec::new(),
         files,
         unreadable,
         cancelled: true,
         scanned: None,
         skipped_rules: Vec::new(),
     };
-    if index.cancelled {
-        return Ok(cancelled(Vec::new()));
+    if cancel.is_cancelled() {
+        return Ok(cancelled(unreadable));
     }
 
-    notify.send(Msg::Progress(files, index.files.iter().map(|f| f.size).sum()));
+    notify.send(Msg::Progress(files, bytes));
     // The last timer tick may be up to a quarter of a second old, and the list stays on screen for the next steps.
     notify.send(Msg::Folders(largest_folders(live)));
     notify.send(Msg::Status("Step 2 of 4: applying cleanup rules…".into()));
-    let mut findings = Rules::builtin()?.evaluate(&index, SystemTime::now());
+    let builtin = Rules::builtin()?;
+    let mut findings = Vec::new();
+    for index in &indexes {
+        findings.extend(builtin.evaluate(index, SystemTime::now()));
+    }
     // Set aside before the user's rules are added, so that a rule of their own can take the place
     // of a built-in one they switched off.
     let mut silenced = switched_off.take_from(&mut findings);
     if let Some(rules) = &own_rules {
-        rules.add_to(&mut findings, &index, SystemTime::now());
+        for index in &indexes {
+            rules.add_to(&mut findings, index, SystemTime::now());
+        }
         silenced.extend(switched_off.take_from(&mut findings));
     }
 
-    notify.send(Msg::Status("Step 3 of 4: looking for duplicate files…".into()));
-    let dupes = find_duplicates(&index, cancel, MIN_DUPLICATE_SIZE, &|stage, done, total| {
-        notify.send(Msg::Status(format!("Step 3 of 4: {}… {done} of {total}", stage.to_lowercase())));
-    });
-    if dupes.cancelled {
-        return Ok(cancelled(Vec::new()));
+    if whole {
+        notify.send(Msg::Status("Step 3 of 4: looking for duplicate files…".into()));
+        for index in &indexes {
+            let dupes = find_duplicates(index, cancel, MIN_DUPLICATE_SIZE, &|stage, done, total| {
+                notify.send(Msg::Status(format!("Step 3 of 4: {}… {done} of {total}", stage.to_lowercase())));
+            });
+            if dupes.cancelled {
+                return Ok(cancelled(unreadable));
+            }
+            unreadable += dupes.errors.len();
+            add_duplicates(&mut findings, dupes.groups.iter().flat_map(|g| g.findings()).collect());
+        }
     }
-    unreadable += dupes.errors.len();
-    add_duplicates(&mut findings, dupes.groups.iter().flat_map(|g| g.findings()).collect());
 
     notify.send(Msg::Status("Step 4 of 4: reading installed programs…".into()));
     let mut programs = installed_programs(&WindowsRegistry);
     programs.extend(installed_programs(&AppxRegistry));
     // A folder that a switched off rule knows about is no orphan: suggesting all of it would go
     // against the choice to leave it alone.
-    let covered: Vec<Finding> = findings.iter().chain(&silenced).cloned().collect();
-    findings.extend(find_orphaned_appdata(root, &index, &programs, &covered, SystemTime::now()));
+    for index in &indexes {
+        let covered: Vec<Finding> = findings.iter().chain(&silenced).cloned().collect();
+        findings.extend(find_orphaned_appdata(&index.root, index, &programs, &covered, SystemTime::now()));
+    }
     findings.extend(BloatwareList::builtin()?.evaluate(&programs));
     ignored.filter(&mut findings);
 
-    let tree = FolderTree::build(&index, &findings);
-    let scanned = Some(Scanned { index, tree });
+    // The totals of a few folders would pass for those of the drive, so there are none.
+    let scanned = indexes.pop().filter(|_| whole).map(|index| {
+        let tree = FolderTree::build(&index, &findings);
+        Scanned { index, tree }
+    });
     Ok(Analysis { findings, files, unreadable, cancelled: false, scanned, skipped_rules })
 }
 
@@ -260,7 +295,8 @@ mod tests {
             let (tx, _rx) = std::sync::mpsc::channel();
             let notify = Notifier::new(tx, egui::Context::default());
             let live = Mutex::new(LiveTree::new(&root));
-            let analysis = analyze(&root, &user, &Cancel::default(), &live, &notify).unwrap();
+            let target = Target::Folder(root.clone());
+            let analysis = analyze(target, &user, &Cancel::default(), &live, &notify).unwrap();
             let found = analysis.findings.into_iter().filter(|f| f.path.starts_with(&root));
             found.map(|f| f.rule).collect::<Vec<_>>()
         };
@@ -284,6 +320,40 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let notify = Notifier::new(tx, egui::Context::default());
         let live = Mutex::new(LiveTree::new(&root));
-        assert!(analyze(&root, &user, &Cancel::default(), &live, &notify).is_err());
+        assert!(analyze(Target::Folder(root.clone()), &user, &Cancel::default(), &live, &notify).is_err());
+    }
+}
+
+#[cfg(test)]
+mod quick_tests {
+    use super::*;
+
+    /// A quick analysis finds what the rules name in its folders, and neither compares files nor
+    /// keeps totals.
+    #[test]
+    fn a_scan_of_parts_skips_duplicates_and_keeps_no_totals() {
+        let dir = tempfile::Builder::new().prefix("deox-").tempdir().unwrap();
+        let long = std::fs::canonicalize(dir.path()).unwrap();
+        let home = PathBuf::from(long.to_string_lossy().trim_start_matches(r"\\?\"));
+        let part = home.join("part");
+        std::fs::create_dir_all(&part).unwrap();
+        for name in ["a.bin", "b.bin"] {
+            let file = std::fs::File::create(part.join(name)).unwrap();
+            file.set_len(MIN_DUPLICATE_SIZE).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(30 * 86_400)).unwrap();
+        }
+        let drive: PathBuf = home.ancestors().last().unwrap().into();
+        let target = Target::Parts(vec![Area { root: drive.clone(), folders: vec![part.clone()] }]);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let notify = Notifier::new(tx, egui::Context::default());
+        let live = Mutex::new(LiveTree::new(&drive));
+
+        let analysis = analyze(target, &UserFiles::default(), &Cancel::default(), &live, &notify).unwrap();
+
+        assert_eq!(analysis.files, 2);
+        assert!(analysis.scanned.is_none());
+        let found: Vec<_> = analysis.findings.iter().filter(|f| f.path.starts_with(&part)).collect();
+        assert_eq!(found.len(), 2, "both are old temporary files");
+        assert!(found.iter().all(|f| f.rule == "User temporary files"));
     }
 }

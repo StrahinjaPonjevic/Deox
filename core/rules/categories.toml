@@ -106,8 +106,11 @@ reason = "Cached web content and start-up data of a Firefox profile; Firefox bui
 name = "Package manager caches"
 category = "AppCache"
 confidence = "Safe"
-path_glob = "{%LOCALAPPDATA%\\npm-cache,%LOCALAPPDATA%\\pip\\Cache,%USERPROFILE%\\.cargo\\registry\\cache,%USERPROFILE%\\.gradle\\caches}\\*"
+path_glob = "{%LOCALAPPDATA%\\npm-cache,%LOCALAPPDATA%\\pnpm-cache,%LOCALAPPDATA%\\Yarn\\Cache,%LOCALAPPDATA%\\Yarn\\Berry\\cache,%LOCALAPPDATA%\\NuGet\\v3-cache,%LOCALAPPDATA%\\NuGet\\plugins-cache,%LOCALAPPDATA%\\pip\\Cache,%USERPROFILE%\\.cargo\\registry\\cache,%USERPROFILE%\\.gradle\\caches}\\*"
 reason = "Downloaded packages; fetched again on the next install or build (needs internet)."
+
+# Folders under AppData are left out of these: applications such as chat clients and editors
+# ship their own dependencies there and stop working without them.
 
 [[rule]]
 name = "Node.js dependencies"
@@ -115,6 +118,7 @@ category = "DevArtifact"
 confidence = "Review"
 kind = "dir"
 path_glob = "**/node_modules"
+exclude_glob = "**\\AppData\\*"
 min_age_days = 90
 reason = "Installed dependencies of an inactive project; `npm install` restores them."
 
@@ -124,8 +128,43 @@ category = "DevArtifact"
 confidence = "Review"
 kind = "dir"
 path_glob = "**/.venv"
+exclude_glob = "**\\AppData\\*"
 min_age_days = 90
 reason = "Virtual environment of an inactive project; can be recreated from its requirements."
+
+# `target`, `bin` and `obj` are ordinary folder names, so a project file has to lie beside them.
+
+[[rule]]
+name = "Rust and Maven build output"
+category = "DevArtifact"
+confidence = "Review"
+kind = "dir"
+path_glob = "**/target"
+beside_glob = "{Cargo.toml,pom.xml}"
+exclude_glob = "**\\AppData\\*"
+min_age_days = 90
+reason = "Build output of an inactive Rust or Maven project; the next build recreates it."
+
+[[rule]]
+name = ".NET build output"
+category = "DevArtifact"
+confidence = "Review"
+kind = "dir"
+path_glob = "**/{bin,obj}"
+beside_glob = "*.{csproj,fsproj,vbproj}"
+exclude_glob = "**\\AppData\\*"
+min_age_days = 90
+reason = "Build output of an inactive .NET project; the next build recreates it."
+
+[[rule]]
+name = "Python caches"
+category = "DevArtifact"
+confidence = "Review"
+kind = "dir"
+path_glob = "**/{__pycache__,.pytest_cache}"
+exclude_glob = "**\\AppData\\*"
+min_age_days = 90
+reason = "Cache of an inactive Python project; recreated on the next run."
 
 # Large files that are easy to forget. They are the user's own, so they are only ever Review.
 # AppData, dot folders and node_modules hold data that applications and tools rely on.

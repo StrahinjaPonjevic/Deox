@@ -328,3 +328,101 @@ fn a_rule_can_leave_out_files_that_are_open() {
     drop(other_program);
     assert_eq!(offered(), [held.clone(), free.clone()]);
 }
+
+/// Paths of the developer folders offered for files that have not changed in 200 days.
+fn offered_folders(root: &str, files: &[&str]) -> Vec<String> {
+    let mut builder = IndexBuilder::new(root);
+    for path in files {
+        builder.file(&PathBuf::from(path), 10, days_ago(200));
+    }
+    let findings = Rules::builtin().unwrap().evaluate(&builder.finish(), now());
+    let mut offered: Vec<String> = findings
+        .into_iter()
+        .filter(|f| f.category == Category::DevArtifact)
+        .map(|f| f.path.display().to_string())
+        .collect();
+    offered.sort();
+    offered
+}
+
+#[test]
+fn build_output_is_offered_only_beside_its_project_file() {
+    let offered = offered_folders(
+        r"C:\",
+        &[
+            r"C:\Dev\rust\Cargo.toml",
+            r"C:\Dev\rust\target\debug\app.exe",
+            r"C:\Dev\java\pom.xml",
+            r"C:\Dev\java\target\app.jar",
+            r"C:\Dev\net\App.csproj",
+            r"C:\Dev\net\bin\App.dll",
+            r"C:\Dev\net\obj\cache.bin",
+            r"C:\Dev\py\main.py",
+            r"C:\Dev\py\pkg\__pycache__\a.pyc",
+            r"C:\Dev\py\.pytest_cache\v\lastfailed",
+            // The same names without a project file beside them are ordinary folders.
+            r"C:\Photos\target\a.jpg",
+            r"C:\Tools\bin\tool.exe",
+            r"C:\Tools\obj\data",
+            // A project file elsewhere does not count.
+            r"C:\Dev\net\docs\bin\manual.pdf",
+        ],
+    );
+
+    assert_eq!(
+        offered,
+        [
+            r"C:\Dev\java\target",
+            r"C:\Dev\net\bin",
+            r"C:\Dev\net\obj",
+            r"C:\Dev\py\.pytest_cache",
+            r"C:\Dev\py\pkg\__pycache__",
+            r"C:\Dev\rust\target",
+        ]
+    );
+}
+
+#[test]
+fn what_applications_ship_under_app_data_is_not_offered() {
+    let offered = offered_folders(
+        r"C:\",
+        &[
+            r"C:\Users\a\AppData\Local\Discord\app-1\modules\voice\node_modules\x\index.js",
+            r"C:\Users\a\AppData\Local\Programs\Python\Lib\__pycache__\os.pyc",
+            r"C:\Users\a\AppData\Local\Tool\.venv\pyvenv.cfg",
+        ],
+    );
+
+    assert!(offered.is_empty(), "{offered:?}");
+}
+
+#[test]
+fn a_folder_that_only_shares_a_name_with_build_output_does_not_hide_what_is_inside() {
+    // `bin` has no project file beside it, so the dependencies inside are judged on their own.
+    let files = [r"C:\Users\a\bin\site\node_modules\x\index.js"];
+
+    assert_eq!(offered_folders(r"C:\", &files), [r"C:\Users\a\bin\site\node_modules"]);
+    // A scan started below such a folder is not mistaken for one started inside an artifact.
+    assert_eq!(offered_folders(r"C:\Users\a\bin", &files), [r"C:\Users\a\bin\site\node_modules"]);
+}
+
+#[test]
+fn a_scan_started_inside_real_build_output_offers_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap().to_string_lossy().trim_start_matches(r"\?\").to_string();
+    std::fs::write(format!(r"{root}\Cargo.toml"), b"").unwrap();
+    let output = format!(r"{root}\target\debug");
+    let nested = format!(r"{output}\gen\node_modules\x.js");
+
+    assert!(offered_folders(&output, &[&nested]).is_empty());
+}
+
+#[test]
+fn a_file_rule_cannot_ask_for_a_neighbour() {
+    let text = "[[rule]]\nname = \"R\"\ncategory = \"Temp\"\nconfidence = \"Safe\"\npath_glob = '*'\n\
+                beside_glob = 'x'\nreason = \"x\"\n";
+
+    let message = format!("{:#}", Rules::from_toml(text).err().expect("should fail"));
+
+    assert!(message.contains("beside_glob") && message.contains("rule 'R'"), "{message}");
+}

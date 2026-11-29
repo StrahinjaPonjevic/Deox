@@ -1,6 +1,6 @@
 # Deox
 
-Deox scans a disk or folder on Windows 11 and shows what takes space and is probably unnecessary: temporary files, application caches, development artifacts such as `node_modules`, large files that were forgotten (archives, disc images, virtual disks and installers over 100 MB in your user folder, unchanged for six months), duplicate files and preinstalled bloatware. Every item comes with a reason and a safety level.
+Deox scans a disk or folder on Windows 11 and shows what takes space and is probably unnecessary: temporary files, application caches, development artifacts such as `node_modules` and build output, large files that were forgotten (archives, disc images, virtual disks and installers over 100 MB in your user folder, unchanged for six months), duplicate files and preinstalled bloatware. Every item comes with a reason and a safety level.
 
 **Deox suggests, you decide.** Nothing is deleted without your confirmation, and deletion only moves items to the Recycle Bin. Everything runs locally; there is no network access and no telemetry.
 
@@ -45,7 +45,7 @@ min_age_days = 7             # leave anything touched more recently
 reason = "Shown to the user next to the item."
 ```
 
-More fields narrow a rule: `min_size_mb` leaves smaller matches alone, `exclude_glob` names paths the rule skips although `path_glob` matches them, and `skip_in_use = true` leaves out files another program has open. With `kind = "dir"` a matching folder becomes a single finding, offered only when nothing around it changed for `min_age_days`. A rule that points into a protected folder has no effect unless the folder is on the allowlist in [core/src/protect.rs](core/src/protect.rs).
+More fields narrow a rule: `min_size_mb` leaves smaller matches alone, `exclude_glob` names paths the rule skips although `path_glob` matches them, and `skip_in_use = true` leaves out files another program has open. With `kind = "dir"` a matching folder becomes a single finding, offered only when nothing around it changed for `min_age_days`. Such a rule can also ask for a project file with `beside_glob`: `bin` and `obj`, for instance, count as .NET build output only next to a `.csproj`. A rule that points into a protected folder has no effect unless the folder is on the allowlist in [core/src/protect.rs](core/src/protect.rs).
 
 ## License
 

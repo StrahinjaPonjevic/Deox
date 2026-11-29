@@ -6,7 +6,7 @@ use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::env;
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -39,6 +39,10 @@ struct RawRule {
     /// Leaves out files another program has open. For `file` rules.
     #[serde(default)]
     skip_in_use: bool,
+    /// File names of which one has to lie beside a matched folder, such as a project file next
+    /// to its build output. For `dir` rules.
+    #[serde(default)]
+    beside_glob: Option<String>,
     reason: String,
 }
 
@@ -59,10 +63,20 @@ struct Rule {
     min_size: u64,
     exclude: Option<GlobMatcher>,
     skip_in_use: bool,
+    beside: Option<GlobMatcher>,
     reason: String,
 }
 
 impl Rule {
+    /// [`Rule::beside`] for a folder the scan has not covered the surroundings of: asks the disk.
+    fn neighbour_on_disk(&self, folder: &Path) -> bool {
+        let Some(beside) = &self.beside else { return true };
+        let around = folder.parent().and_then(|parent| fs::read_dir(parent).ok());
+        around.is_some_and(|mut entries| {
+            entries.any(|e| e.is_ok_and(|e| beside.is_match(Path::new(&e.file_name()))))
+        })
+    }
+
     /// Whether the conditions beyond the path glob hold: size, time of the last change, exclusion.
     fn offers(&self, path: &Path, size: u64, changed: Option<SystemTime>, now: SystemTime) -> bool {
         size >= self.min_size
@@ -179,23 +193,49 @@ fn enclosing_artifacts<'r>(index: &Index, dirs: &[PathBuf], rules: &'r RuleSet) 
     let mut hits = Vec::new();
     // A scan that starts at or inside a matched directory has not seen the project around it,
     // possibly not even the whole directory, so nothing in it can be judged inactive.
-    if index.root.ancestors().any(|dir| rules.first_match(dir, &mut hits).is_some()) {
+    let around_root = index.root.ancestors();
+    if around_root.into_iter().any(|dir| rules.first_match(dir, &mut hits).is_some_and(|r| r.neighbour_on_disk(dir))) {
         return vec![None; dirs.len()];
     }
+    let mut matched: Vec<Option<&Rule>> = dirs.iter().map(|path| rules.first_match(path, &mut hits)).collect();
+    require_neighbours(index, &mut matched);
     let in_dot_folder = index.in_dot_folder();
     let mut enclosing: Vec<Match> = Vec::with_capacity(dirs.len());
     enclosing.push(None);
-    for (id, (dir, path)) in index.dirs.iter().zip(dirs).enumerate().skip(1) {
+    for (id, dir) in index.dirs.iter().enumerate().skip(1) {
         let parent = dir.parent.map_or(0, |parent| parent as usize);
         // A match inside a dot folder (an editor extension's dependencies, say) is part of a tool,
         // while a dot folder that matches by itself, such as `.venv`, is a project's own.
         let found = enclosing[parent].or_else(|| {
-            let rule = rules.first_match(path, &mut hits).filter(|_| !in_dot_folder[parent]);
+            let rule = matched[id].filter(|_| !in_dot_folder[parent]);
             rule.map(|rule| (id, rule))
         });
         enclosing.push(found);
     }
     enclosing
+}
+
+/// Drops the matches whose rule wants a certain file beside the folder, where there is none.
+fn require_neighbours(index: &Index, matched: &mut [Option<&Rule>]) {
+    // For each folder, the matched folders directly inside it that depend on one of its files.
+    let mut waiting: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (id, rule) in matched.iter().enumerate() {
+        if let (Some(_), Some(parent)) = (rule.and_then(|r| r.beside.as_ref()), index.dirs[id].parent) {
+            waiting.entry(parent).or_default().push(id);
+        }
+    }
+    let mut found = vec![false; matched.len()];
+    for file in &index.files {
+        for &id in waiting.get(&file.dir).into_iter().flatten() {
+            let beside = matched[id].and_then(|rule| rule.beside.as_ref());
+            found[id] |= beside.is_some_and(|beside| beside.is_match(Path::new(&file.name)));
+        }
+    }
+    for &id in waiting.values().flatten() {
+        if !found[id] {
+            matched[id] = None;
+        }
+    }
 }
 
 /// Sums the files under each matched folder.
@@ -245,6 +285,11 @@ fn finding(rule: &Rule, path: PathBuf, size: u64, modified: Option<SystemTime>) 
 fn compile(raw: RawRule) -> Result<(Rule, Glob)> {
     let glob = parse_glob(&raw.name, "path_glob", &raw.path_glob)?;
     let exclude = raw.exclude_glob.as_deref().map(|text| parse_glob(&raw.name, "exclude_glob", text)).transpose()?;
+    // Silently ignoring it on a file rule would offer far more than the rule's author meant.
+    if raw.kind == Kind::File && raw.beside_glob.is_some() {
+        return Err(anyhow!("rule '{}': beside_glob is only for rules with kind = \"dir\"", raw.name));
+    }
+    let beside = raw.beside_glob.as_deref().map(|text| parse_glob(&raw.name, "beside_glob", text)).transpose()?;
     let rule = Rule {
         name: raw.name,
         category: raw.category,
@@ -253,6 +298,7 @@ fn compile(raw: RawRule) -> Result<(Rule, Glob)> {
         min_size: raw.min_size_mb.saturating_mul(1 << 20),
         exclude: exclude.map(|glob| glob.compile_matcher()),
         skip_in_use: raw.skip_in_use,
+        beside: beside.map(|glob| glob.compile_matcher()),
         reason: raw.reason,
     };
     Ok((rule, glob))

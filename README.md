@@ -8,6 +8,8 @@ A running scan can be paused and resumed (Space) or cancelled.
 
 Results open in **Disk Explorer**. Above is a directory tree of every folder and file, largest first, with sizes, shares, file counts and the time of the last change; arrow keys walk it. Below is a treemap: folders and files are rectangles sized by the space they take, tinted where Deox suggests removing them (Safe or Review). Selecting in one shows the same place in the other. Beside the tree, a list shows how much space each file extension takes; click one to point its files out in the map. The map is colored by file type (the three largest types, the rest neutral) or by cleanup status. Click a rectangle to open its folder, or send it to the **Cleanup** tab as a filter. A right click on a row or a rectangle also offers *Open in Explorer* and *Copy path*. The Cleanup tab lists the suggestions, and its title shows how many items are selected.
 
+Browser caches are covered for the profiles of Chrome, Edge, Brave and Vivaldi, for Opera and for Firefox. Only cache folders are suggested: bookmarks, passwords, history and website data are left alone.
+
 ## Safety levels
 
 | Level | Meaning |

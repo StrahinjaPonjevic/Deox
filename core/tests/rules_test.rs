@@ -231,3 +231,46 @@ fn forgotten_large_files_in_the_profile_are_offered_for_review() {
     assert_eq!(offered, expected);
     assert!(large.iter().all(|f| f.confidence == Confidence::Review && f.modified.is_some()));
 }
+
+#[test]
+fn only_the_cache_folders_of_browser_profiles_are_offered() {
+    let rules = Rules::builtin().unwrap();
+    let local = env("LOCALAPPDATA");
+    let caches = [
+        r"Google\Chrome\User Data\Default\Cache\Cache_Data\f_1",
+        r"Google\Chrome\User Data\Profile 1\Code Cache\js\a",
+        r"Microsoft\Edge\User Data\Profile 12\GPUCache\data_0",
+        r"BraveSoftware\Brave-Browser\User Data\Profile 100\Cache\f_1",
+        r"Vivaldi\User Data\Default\Cache\f_1",
+        r"Opera Software\Opera Stable\Cache\f_1",
+        r"Opera Software\Opera GX Stable\Default\Code Cache\js\a",
+        r"Mozilla\Firefox\Profiles\ab12cd34.default-release\cache2\entries\A1",
+        r"Mozilla\Firefox\Profiles\ab12cd34.default-release\startupCache\x.bin",
+    ];
+    let kept = [
+        r"Google\Chrome\User Data\Default\Login Data",
+        r"Google\Chrome\User Data\Default\Bookmarks",
+        r"Google\Chrome\User Data\Profile 1\History",
+        r"Google\Chrome\User Data\Default\Service Worker\CacheStorage\a\b",
+        // A folder named like a cache, deeper inside a profile, belongs to whatever put it there.
+        r"Google\Chrome\User Data\Profile 1\Extensions\abc\1.0\Cache\rules.bin",
+        r"Microsoft\Edge\User Data\Profile 2\IndexedDB\site\Cache\blob",
+        r"Google\Chrome\User Data\Profile 1000\Cache\f_1",
+        r"Google\Chrome\User Data\Profile Backup\Cache\f_1",
+        r"Opera Software\Opera Stable\Local Storage\leveldb\a",
+        r"Mozilla\Firefox\Profiles\ab12cd34.default-release\storage\default\site\ls\data.sqlite",
+    ];
+    let files = caches.iter().chain(&kept).map(|p| file(local.join(p), 10, 1)).collect();
+    let findings = rules.evaluate(&index(files), now());
+
+    let mut offered: Vec<_> = findings.iter().map(|f| f.path.clone()).collect();
+    offered.sort();
+    let mut expected: Vec<_> = caches.iter().map(|p| local.join(p)).collect();
+    expected.sort();
+    assert_eq!(offered, expected);
+    assert!(findings.iter().all(|f| f.category == Category::AppCache && f.confidence == Confidence::Safe));
+
+    // The Firefox profile that holds passwords and bookmarks is never touched.
+    let roaming = index(vec![file(env("APPDATA").join(r"Mozilla\Firefox\Profiles\x\cache2\a"), 10, 1)]);
+    assert!(rules.evaluate(&roaming, now()).is_empty());
+}

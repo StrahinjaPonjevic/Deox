@@ -58,12 +58,32 @@ confidence = "Safe"
 path_glob = "%APPDATA%\\{Discord,Slack,Spotify,Microsoft\\Teams,Code}\\{Cache,Code Cache,GPUCache}\\*"
 reason = "Web cache of the application; it downloads it again when needed."
 
+# Browser caches. Only cache folders are named, directly inside a profile. Since `*` crosses
+# folders, numbered profiles are spelled out digit by digit: `Profile *` would also reach any
+# folder called `Cache` deeper down, for instance in the data of an extension or a website.
+
 [[rule]]
 name = "Browser cache"
 category = "AppCache"
 confidence = "Safe"
-path_glob = "{%LOCALAPPDATA%\\Google\\Chrome,%LOCALAPPDATA%\\Microsoft\\Edge}\\User Data\\Default\\{Cache,Code Cache,GPUCache}\\*"
-reason = "Cached web content of the default browser profile; pages are downloaded again."
+path_glob = "{%LOCALAPPDATA%\\Google\\Chrome,%LOCALAPPDATA%\\Microsoft\\Edge,%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser,%LOCALAPPDATA%\\Vivaldi}\\User Data\\{Default,Profile [0-9],Profile [0-9][0-9],Profile [0-9][0-9][0-9]}\\{Cache,Code Cache,GPUCache}\\*"
+reason = "Cached web content of a browser profile; pages are downloaded again."
+
+[[rule]]
+name = "Opera cache"
+category = "AppCache"
+confidence = "Safe"
+path_glob = "%LOCALAPPDATA%\\Opera Software\\{Opera Stable,Opera Stable\\Default,Opera GX Stable,Opera GX Stable\\Default}\\{Cache,Code Cache,GPUCache}\\*"
+reason = "Cached web content of Opera; pages are downloaded again."
+
+# The part of a Firefox profile under %LOCALAPPDATA% holds caches; bookmarks, passwords and
+# website data are under %APPDATA%, which is protected.
+[[rule]]
+name = "Firefox cache"
+category = "AppCache"
+confidence = "Safe"
+path_glob = "%LOCALAPPDATA%\\Mozilla\\Firefox\\Profiles\\*\\{cache2,startupCache,shader-cache}\\*"
+reason = "Cached web content and start-up data of a Firefox profile; Firefox builds them again."
 
 [[rule]]
 name = "Package manager caches"

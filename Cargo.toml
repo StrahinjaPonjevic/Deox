@@ -2,6 +2,9 @@
 resolver = "2"
 members = ["core", "app"]
 
+[workspace.package]
+license = "MIT"
+
 # Dependencies (hashing, directory walking, UI) are far too slow unoptimized, which
 # would make every debug run look like a hang.
 [profile.dev.package."*"]

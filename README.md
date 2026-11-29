@@ -44,3 +44,7 @@ reason = "Shown to the user next to the item."
 ```
 
 With `kind = "dir"` a matching folder becomes a single finding, offered only when nothing around it changed for `min_age_days`. A rule that points into a protected folder has no effect unless the folder is on the allowlist in [core/src/protect.rs](core/src/protect.rs).
+
+## License
+
+Deox is released under the [MIT License](LICENSE). The bundled fonts are licensed separately under the SIL Open Font License 1.1: [Lato](app/assets/fonts/OFL-Lato.txt) and [JetBrains Mono](app/assets/fonts/OFL-JetBrainsMono.txt).

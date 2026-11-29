@@ -247,13 +247,17 @@ pub(crate) fn step_ticks(ui: &mut egui::Ui, step: Option<usize>) {
 }
 
 /// A line with a teal segment travelling along it. It is the scan's only continuous motion, so a stalled window is visible.
-pub(crate) fn sweep(ui: &mut egui::Ui) {
+/// While not `moving`, only the line is drawn.
+pub(crate) fn sweep(ui: &mut egui::Ui, moving: bool) {
     const LENGTH: f64 = 0.22;
     let (track, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 3.0), egui::Sense::hover());
+    ui.painter().rect_filled(track, 1.5, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    if !moving {
+        return;
+    }
     let head = (ui.input(|i| i.time) * 0.5) % (1.0 + LENGTH);
     let at = |share: f64| track.left() + track.width() * share.clamp(0.0, 1.0) as f32;
     let segment = egui::Rect::from_min_max(egui::pos2(at(head - LENGTH), track.top()), egui::pos2(at(head), track.bottom()));
-    ui.painter().rect_filled(track, 1.5, ui.visuals().widgets.noninteractive.bg_stroke.color);
     ui.painter().rect_filled(segment, 1.5, ui.visuals().selection.stroke.color);
     ui.ctx().request_repaint_after(Duration::from_millis(33));
 }

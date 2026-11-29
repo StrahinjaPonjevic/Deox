@@ -4,6 +4,7 @@ use std::fs;
 use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 fn write(path: &Path, len: usize) {
@@ -204,4 +205,57 @@ fn progress_reports_every_file_and_its_size() {
     scan(dir.path(), &Cancel::default(), |seen, bytes, _, _| last = (seen, bytes));
 
     assert_eq!(last, (4, 40));
+}
+
+#[test]
+fn a_paused_scan_waits_until_it_is_resumed() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..200 {
+        write(&dir.path().join(format!("d{}/f{i}.txt", i % 10)), 1);
+    }
+    let cancel = Cancel::default();
+    let seen = AtomicU64::new(0);
+
+    std::thread::scope(|threads| {
+        let scanning = threads.spawn(|| {
+            scan(dir.path(), &cancel, |files, _, _, _| {
+                seen.store(files, Ordering::SeqCst);
+                if files == 5 {
+                    cancel.pause();
+                }
+            })
+        });
+        while !cancel.is_paused() {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(seen.load(Ordering::SeqCst), 5, "nothing more is indexed while paused");
+        assert!(!scanning.is_finished());
+
+        cancel.resume();
+
+        let index = scanning.join().unwrap();
+        assert_eq!(index.files.len(), 200);
+        assert!(!index.cancelled);
+    });
+}
+
+#[test]
+fn a_paused_scan_can_be_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    write(&dir.path().join("a.txt"), 1);
+    let cancel = Cancel::default();
+    cancel.pause();
+
+    std::thread::scope(|threads| {
+        let scanning = threads.spawn(|| scan(dir.path(), &cancel, |_, _, _, _| {}));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!scanning.is_finished());
+
+        cancel.cancel();
+
+        let index = scanning.join().unwrap();
+        assert!(index.cancelled);
+        assert!(index.files.is_empty());
+    });
 }

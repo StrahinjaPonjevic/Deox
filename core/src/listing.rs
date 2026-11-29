@@ -52,6 +52,8 @@ pub(crate) fn read_folder(path: &Path, cancel: &Cancel, mut visit: impl FnMut(En
     // `u64` elements give the alignment the records need.
     let mut buffer = vec![0u64; BUFFER_BYTES / 8];
     while !cancel.is_cancelled() {
+        // A folder with very many entries is read in several batches, each of which can wait.
+        cancel.wait_while_paused();
         // SAFETY: the handle stays open for the call, and the buffer is writable for the size passed.
         let ok = unsafe {
             GetFileInformationByHandleEx(

@@ -127,10 +127,12 @@ fn analyze(root: &std::path::Path, cancel: &Cancel, live: &Mutex<LiveTree>, noti
         |seen, bytes, path, size| {
             // The window only reads this briefly, a few times a second. A panic elsewhere must not stop the scan.
             live.lock().unwrap_or_else(|e| e.into_inner()).add(path, size);
-            if seen.is_multiple_of(512) {
+            // While pausing, every file is reported, so the window shows how far the scan got.
+            let pausing = cancel.is_paused();
+            if pausing || seen.is_multiple_of(512) {
                 notify.send(Msg::Progress(seen, bytes));
             }
-            if last_sums_sent.elapsed() >= SUMS_INTERVAL {
+            if pausing || last_sums_sent.elapsed() >= SUMS_INTERVAL {
                 last_sums_sent = Instant::now();
                 notify.send(Msg::Folders(largest_folders(live)));
             }

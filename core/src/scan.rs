@@ -4,24 +4,50 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::listing::{read_folder, Entry};
 use crate::protect::is_skippable_dir;
 
-/// Cooperative cancellation flag, safe to share between threads.
+/// Cooperative control of a running job, safe to share between threads. A job can be cancelled,
+/// and a scan or duplicate search can also be paused and resumed.
 #[derive(Default)]
-pub struct Cancel(AtomicBool);
+pub struct Cancel {
+    cancelled: AtomicBool,
+    paused: AtomicBool,
+}
 
 impl Cancel {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.cancelled.store(true, Ordering::Relaxed);
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    pub fn pause(&self) {
+        self.paused.store(true, Ordering::Relaxed);
+    }
+
+    pub fn resume(&self) {
+        self.paused.store(false, Ordering::Relaxed);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    /// Blocks the calling thread while the job is paused. Returns at once after a cancel.
+    pub fn wait_while_paused(&self) {
+        while self.is_paused() && !self.is_cancelled() {
+            std::thread::sleep(PAUSE_CHECK);
+        }
     }
 }
+
+/// How soon a paused thread notices that it may go on.
+const PAUSE_CHECK: Duration = Duration::from_millis(50);
 
 /// A folder in the index. A parent always comes before its subfolders.
 pub struct DirEntry {
@@ -219,6 +245,7 @@ pub fn walk(
         threads.spawn(move || rayon::scope(|pool| read_tree(pool, root.to_path_buf(), cancel, skip, sender)));
         // Only this thread touches the index; the workers just read folders.
         for listing in listings {
+            cancel.wait_while_paused();
             if cancel.is_cancelled() {
                 break;
             }
@@ -232,6 +259,7 @@ pub fn walk(
                 builder.index.errors.push(ScanError { path: Some(listing.path.clone()), message: e.to_string() });
             }
             for file in listing.files {
+                cancel.wait_while_paused();
                 if cancel.is_cancelled() {
                     break;
                 }
@@ -264,6 +292,7 @@ fn read_tree<'s>(
     skip: fn(&Path) -> bool,
     sender: Sender<Listing>,
 ) {
+    cancel.wait_while_paused();
     if cancel.is_cancelled() {
         return;
     }

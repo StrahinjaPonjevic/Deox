@@ -466,6 +466,11 @@ impl DeoxApp {
             ui.separator();
             match self.phase {
                 Phase::Scanning => {
+                    let label = if self.cancel.is_paused() { "Resume" } else { "Pause" };
+                    let pause = ui.add_enabled(!self.cancel.is_cancelled(), egui::Button::new(label));
+                    if pause.on_hover_text("Space").clicked() {
+                        self.toggle_pause();
+                    }
                     if ui.button("Cancel").clicked() {
                         self.cancel.cancel();
                         self.status = "Cancelling…".into();
@@ -481,8 +486,26 @@ impl DeoxApp {
         ui.add_space(6.0);
     }
 
+    fn toggle_pause(&mut self) {
+        if self.cancel.is_paused() {
+            self.cancel.resume();
+        } else {
+            self.cancel.pause();
+        }
+    }
+
     /// Left-aligned with fixed offsets, so switching between List and Map changes only what is below the header.
     fn scan_screen(&mut self, ui: &mut egui::Ui) {
+        // A focused button takes Space for itself.
+        let space_is_free = ui.is_enabled() && ui.memory(|m| m.focused()).is_none();
+        if space_is_free
+            && !self.cancel.is_cancelled()
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+        {
+            self.toggle_pause();
+            ui.ctx().request_repaint();
+        }
+        let paused = self.cancel.is_paused() && !self.cancel.is_cancelled();
         ui.add_space(20.0);
         ui.add(egui::Label::new(RichText::new(&self.scan_root).weak()).truncate());
         ui.label(RichText::new(human(self.bytes_seen)).monospace().size(40.0));
@@ -490,10 +513,14 @@ impl DeoxApp {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             step_ticks(ui, scan_step(&self.status));
-            ui.label(&self.status);
+            if paused {
+                ui.label(RichText::new("Paused. Press Space or Resume to carry on.").strong());
+            } else {
+                ui.label(&self.status);
+            }
         });
         ui.add_space(6.0);
-        sweep(ui);
+        sweep(ui, !paused);
         ui.add_space(6.0);
         // Always one line tall, so the controls below stay put before the first folder is known.
         let current = if self.scan_folder.is_empty() { " " } else { &self.scan_folder };

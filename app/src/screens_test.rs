@@ -686,3 +686,38 @@ fn a_right_click_on_a_suggestion_leads_to_its_place() {
     assert!(h.state().tab == Tab::Explorer);
     assert_eq!(h.state().directory.selected, Entry::Folder(folder_id(h.state(), r"C:\Demo\Cache\Chrome")));
 }
+
+#[test]
+fn a_scan_is_paused_and_resumed_by_button_and_by_space() {
+    let _gpu = gpu();
+    let mut h = harness(WIDE, |app| {
+        app.phase = Phase::Scanning;
+        app.status = "Step 1 of 4: scanning files…".into();
+        app.files_seen = 123_456;
+    });
+    h.run();
+
+    h.key_press(egui::Key::Space);
+    shot(&mut h, "scan_paused");
+    assert!(h.state().cancel.is_paused());
+    assert!(h.query_by_label_contains("Paused.").is_some());
+    assert!(h.query_by_label_contains("123456 files").is_some(), "what was measured stays on screen");
+
+    h.get_by_label("Resume").click();
+    h.run();
+    assert!(!h.state().cancel.is_paused());
+    assert!(h.query_by_label_contains("Step 1 of 4").is_some());
+
+    // Space still means one toggle with the button focused.
+    h.get_by_label("Pause").focus();
+    h.run();
+    h.key_press(egui::Key::Space);
+    h.run();
+    assert!(h.state().cancel.is_paused());
+
+    h.get_by_label("Cancel").click();
+    h.run();
+    assert!(h.state().cancel.is_cancelled());
+    assert!(h.get_by_label("Resume").accesskit_node().is_disabled());
+    assert!(h.query_by_label("Cancelling…").is_some());
+}

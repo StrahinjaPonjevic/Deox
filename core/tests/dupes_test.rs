@@ -177,3 +177,23 @@ fn progress_is_reported_for_every_phase() {
         assert!(seen.iter().any(|(s, done, total)| s == stage && done == total && *total == 2), "{stage}: {seen:?}");
     }
 }
+
+#[test]
+fn a_paused_search_waits_until_it_is_resumed() {
+    let dir = temp_dir();
+    write(&dir.path().join("a.txt"), b"same content");
+    write(&dir.path().join("b.txt"), b"same content");
+    let index = scan(dir.path(), &Cancel::default(), |_, _, _, _| {});
+    let cancel = Cancel::default();
+    cancel.pause();
+
+    std::thread::scope(|threads| {
+        let search = threads.spawn(|| find_duplicates(&index, &cancel, 1, &|_, _, _| {}));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert!(!search.is_finished());
+
+        cancel.resume();
+
+        assert_eq!(search.join().unwrap().groups.len(), 1);
+    });
+}

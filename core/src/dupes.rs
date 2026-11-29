@@ -147,11 +147,12 @@ fn hash_groups<'a>(
     let hashed: Vec<((u64, Hash), &FileEntry)> = files
         .into_par_iter()
         .filter_map(|file| {
+            cancel.wait_while_paused();
             if cancel.is_cancelled() {
                 return None;
             }
             let path = index.file_path(file);
-            let result = hash_file(&path, limit);
+            let result = hash_file(&path, limit, cancel);
             stage.tick();
             match result {
                 Ok(hash) => Some(((file.size, hash), file)),
@@ -183,6 +184,7 @@ fn distinct_on_disk<'a>(
         .into_iter()
         .filter(|file| {
             stage.tick();
+            cancel.wait_while_paused();
             if cancel.is_cancelled() {
                 return false;
             }
@@ -203,8 +205,18 @@ fn distinct_on_disk<'a>(
     }
 }
 
-fn hash_file(path: &Path, limit: Option<u64>) -> io::Result<Hash> {
-    let file = File::open(path)?;
+/// Holds each read back while the job is paused, so that a large file does not run on.
+struct Pausable<'a>(File, &'a Cancel);
+
+impl Read for Pausable<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.1.wait_while_paused();
+        self.0.read(buffer)
+    }
+}
+
+fn hash_file(path: &Path, limit: Option<u64>, cancel: &Cancel) -> io::Result<Hash> {
+    let file = Pausable(File::open(path)?, cancel);
     let mut hasher = Hasher::new();
     match limit {
         Some(n) => hasher.update_reader(file.take(n))?,

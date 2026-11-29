@@ -52,6 +52,23 @@ path_glob = "%LOCALAPPDATA%\\CrashDumps\\*.dmp"
 reason = "Memory dumps from crashed applications; only useful for debugging."
 
 [[rule]]
+name = "Thumbnail and icon cache"
+category = "AppCache"
+confidence = "Safe"
+path_glob = "%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer\\{thumbcache,iconcache}_*.db"
+skip_in_use = true
+reason = "Pictures and icons File Explorer has drawn; it draws them again when needed."
+
+# Reports of the whole computer are under ProgramData, which needs administrator rights.
+[[rule]]
+name = "Windows error reports"
+category = "Temp"
+confidence = "Safe"
+path_glob = "%LOCALAPPDATA%\\Microsoft\\Windows\\WER\\{ReportArchive,ReportQueue,Temp}\\*"
+min_age_days = 7
+reason = "Reports about programs that crashed; useful only while someone is looking into the crash."
+
+[[rule]]
 name = "Electron application caches"
 category = "AppCache"
 confidence = "Safe"

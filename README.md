@@ -45,7 +45,7 @@ min_age_days = 7             # leave anything touched more recently
 reason = "Shown to the user next to the item."
 ```
 
-Two more fields narrow a rule: `min_size_mb` leaves smaller matches alone, and `exclude_glob` names paths the rule skips although `path_glob` matches them. With `kind = "dir"` a matching folder becomes a single finding, offered only when nothing around it changed for `min_age_days`. A rule that points into a protected folder has no effect unless the folder is on the allowlist in [core/src/protect.rs](core/src/protect.rs).
+More fields narrow a rule: `min_size_mb` leaves smaller matches alone, `exclude_glob` names paths the rule skips although `path_glob` matches them, and `skip_in_use = true` leaves out files another program has open. With `kind = "dir"` a matching folder becomes a single finding, offered only when nothing around it changed for `min_age_days`. A rule that points into a protected folder has no effect unless the folder is on the allowlist in [core/src/protect.rs](core/src/protect.rs).
 
 ## License
 

@@ -6,6 +6,8 @@ use globset::{Glob, GlobBuilder, GlobMatcher, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::env;
+use std::fs::OpenOptions;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -34,6 +36,9 @@ struct RawRule {
     /// Paths the rule leaves alone although `path_glob` matches them.
     #[serde(default)]
     exclude_glob: Option<String>,
+    /// Leaves out files another program has open. For `file` rules.
+    #[serde(default)]
+    skip_in_use: bool,
     reason: String,
 }
 
@@ -53,6 +58,7 @@ struct Rule {
     min_age: Duration,
     min_size: u64,
     exclude: Option<GlobMatcher>,
+    skip_in_use: bool,
     reason: String,
 }
 
@@ -135,7 +141,10 @@ impl Rules {
             path.clone_from(&dirs[file.dir as usize]);
             path.push(&*file.name);
             if let Some(rule) = self.files.first_match(&path, &mut hits) {
-                if rule.offers(&path, file.size, file.modified, now) && !guard.protects(&path) {
+                if rule.offers(&path, file.size, file.modified, now)
+                    && !guard.protects(&path)
+                    && !(rule.skip_in_use && in_use(&path))
+                {
                     findings.push(finding(rule, path.clone(), file.size, file.modified));
                 }
             }
@@ -152,6 +161,14 @@ impl Rules {
         }
         findings
     }
+}
+
+/// Whether another program has the file open. Asked by opening it without sharing, for an instant.
+/// Moving a file that is open is usually refused, so offering it would only end in a failure.
+fn in_use(path: &Path) -> bool {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let alone = OpenOptions::new().read(true).share_mode(0).open(path);
+    alone.is_err_and(|e| e.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
 }
 
 /// The position of a folder matched by a `dir` rule, and that rule.
@@ -235,6 +252,7 @@ fn compile(raw: RawRule) -> Result<(Rule, Glob)> {
         min_age: Duration::from_secs(raw.min_age_days * SECS_PER_DAY),
         min_size: raw.min_size_mb.saturating_mul(1 << 20),
         exclude: exclude.map(|glob| glob.compile_matcher()),
+        skip_in_use: raw.skip_in_use,
         reason: raw.reason,
     };
     Ok((rule, glob))

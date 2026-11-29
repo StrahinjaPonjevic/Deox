@@ -274,3 +274,57 @@ fn only_the_cache_folders_of_browser_profiles_are_offered() {
     let roaming = index(vec![file(env("APPDATA").join(r"Mozilla\Firefox\Profiles\x\cache2\a"), 10, 1)]);
     assert!(rules.evaluate(&roaming, now()).is_empty());
 }
+
+#[test]
+fn explorer_caches_and_old_error_reports_are_offered() {
+    let rules = Rules::builtin().unwrap();
+    let windows = env("LOCALAPPDATA").join(r"Microsoft\Windows");
+    let idx = index(vec![
+        // Names Windows does not use, so the real files, which may be open, are not asked about.
+        file(windows.join(r"Explorer\thumbcache_deox_test.db"), 10, 0),
+        file(windows.join(r"Explorer\iconcache_deox_test.db"), 10, 0),
+        file(windows.join(r"Explorer\ExplorerStartupLog.etl"), 10, 100),
+        file(windows.join(r"WER\ReportArchive\AppCrash_x\Report.wer"), 10, 8),
+        file(windows.join(r"WER\ReportQueue\AppCrash_y\memory.dmp"), 10, 30),
+        file(windows.join(r"WER\ReportQueue\AppCrash_z\Report.wer"), 10, 2),
+        file(windows.join(r"WER\settings.dat"), 10, 100),
+    ]);
+
+    let mut offered: Vec<String> = rules
+        .evaluate(&idx, now())
+        .iter()
+        .map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    offered.sort();
+
+    assert_eq!(offered, ["Report.wer", "iconcache_deox_test.db", "memory.dmp", "thumbcache_deox_test.db"]);
+}
+
+#[test]
+fn a_rule_can_leave_out_files_that_are_open() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = PathBuf::from(
+        std::fs::canonicalize(dir.path()).unwrap().to_string_lossy().trim_start_matches(r"\?\"),
+    );
+    let (held, free) = (root.join("held.db"), root.join("free.db"));
+    std::fs::write(&held, b"x").unwrap();
+    std::fs::write(&free, b"x").unwrap();
+    let rules = Rules::from_toml(
+        "[[rule]]\nname = \"R\"\ncategory = \"AppCache\"\nconfidence = \"Safe\"\npath_glob = \"**/*.db\"\n\
+         skip_in_use = true\nreason = \"x\"\n",
+    )
+    .unwrap();
+    let mut builder = IndexBuilder::new(&root);
+    for path in [&held, &free] {
+        builder.file(path, 1, days_ago(1));
+    }
+    let idx = builder.finish();
+    let offered = || rules.evaluate(&idx, now()).into_iter().map(|f| f.path).collect::<Vec<_>>();
+    let other_program = std::fs::File::options().read(true).share_mode(0).open(&held).unwrap();
+
+    assert_eq!(offered(), std::slice::from_ref(&free));
+
+    drop(other_program);
+    assert_eq!(offered(), [held.clone(), free.clone()]);
+}

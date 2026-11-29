@@ -1,11 +1,10 @@
 //! Paths the user asked Deox to leave alone, kept in a text file with one path per line.
 
+use crate::lines;
 use crate::protect::key_of;
 use crate::report::Finding;
 use anyhow::{bail, Context, Result};
 use directories::ProjectDirs;
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 /// `%LOCALAPPDATA%\Deox\data\ignored.txt`, beside the action log.
@@ -22,22 +21,14 @@ impl Ignored {
     /// The list in `file`; empty if there is no such file yet. A file that cannot be read is an
     /// error, so that it is never mistaken for an empty list and overwritten.
     pub fn load(file: &Path) -> Result<Ignored> {
-        match fs::read_to_string(file) {
-            Ok(text) => Ok(Ignored(text.lines().filter(|line| !line.trim().is_empty()).map(PathBuf::from).collect())),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Ignored::default()),
-            Err(e) => Err(e).with_context(|| format!("cannot read the ignored paths in {}", file.display())),
-        }
+        let entries = lines::read(file).with_context(|| format!("cannot read the ignored paths in {}", file.display()))?;
+        Ok(Ignored(entries.into_iter().map(PathBuf::from).collect()))
     }
 
-    /// Writes the list beside `file` first and then replaces it, so a failure leaves the old one.
+    /// Replaces `file` with this list; a failure leaves the old one.
     pub fn save(&self, file: &Path) -> Result<()> {
-        let text: String = self.0.iter().map(|path| format!("{}\n", path.display())).collect();
-        let fresh = file.with_extension("tmp");
-        file.parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| fs::write(&fresh, text))
-            .and_then(|()| fs::rename(&fresh, file))
-            .with_context(|| format!("cannot save the ignored paths to {}", file.display()))
+        let entries = self.0.iter().map(|path| path.display().to_string());
+        lines::write(file, entries).with_context(|| format!("cannot save the ignored paths to {}", file.display()))
     }
 
     pub fn add(&mut self, path: &Path) -> Result<()> {

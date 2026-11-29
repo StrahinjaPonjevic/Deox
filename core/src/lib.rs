@@ -1,6 +1,7 @@
 pub mod delete;
 pub mod dupes;
 pub mod ignore;
+mod lines;
 mod listing;
 pub mod orphans;
 pub mod programs;
@@ -8,4 +9,5 @@ pub mod protect;
 pub mod report;
 pub mod rules;
 pub mod scan;
+pub mod switches;
 pub mod treemap;

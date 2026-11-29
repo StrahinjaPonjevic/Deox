@@ -835,3 +835,39 @@ fn skipped_rule_files_are_named_after_the_scan() {
     h.run();
     assert_eq!(h.state().results.as_ref().unwrap().report.findings.len(), 4, "the results are there");
 }
+
+#[test]
+fn a_rule_switched_off_in_its_window_takes_its_suggestions_along() {
+    let _gpu = gpu();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("off.txt");
+    let Demo { mut findings, scanned, files } = demo();
+    // The first rule of the list, so that it is in view without scrolling.
+    findings[0].rule = "User temporary files".into();
+    let list = file.clone();
+    let mut h = harness(NARROW, move |app| {
+        app.set_results(findings, files, 0, Some(scanned));
+        app.tab = Tab::Cleanup;
+        app.switches_file = Some(list);
+    });
+    h.run();
+    h.get_by_label("Rules").click();
+    shot(&mut h, "rules_dialog");
+
+    h.get_by_label("User temporary files").click();
+    h.run();
+
+    assert_eq!(fs::read_to_string(&file).unwrap(), "User temporary files\n");
+    let report = &h.state().results.as_ref().unwrap().report;
+    assert_eq!(report.findings.len(), 3);
+    assert!(report.findings.iter().all(|f| f.rule != "User temporary files"));
+
+    h.get_by_label("User temporary files").click();
+    h.run();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "");
+    assert_eq!(h.state().results.as_ref().unwrap().report.findings.len(), 3, "back after the next scan");
+
+    h.get_by_label("Close").click();
+    h.run();
+    assert!(h.state().rules_dialog.is_none());
+}

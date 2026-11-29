@@ -3,6 +3,7 @@
 mod actions;
 mod extensions;
 mod map;
+mod rules_dialog;
 mod tree;
 mod ui;
 mod worker;
@@ -12,11 +13,13 @@ use deox_core::ignore::{default_ignore_path, Ignored};
 use deox_core::rules::default_rules_folder;
 use deox_core::report::{Category, Confidence, Finding, Report};
 use deox_core::scan::Cancel;
+use deox_core::switches::{default_switches_path, SwitchedOff};
 use deox_core::treemap::{FolderTree, LiveTree};
 use eframe::egui::{self, Color32, RichText};
 use actions::Action;
 use extensions::FileTypes;
 use map::{Coloring, LiveMap, MapState, Pick};
+use rules_dialog::{Choice, RulesDialog};
 use tree::{Entry, TreeState};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -55,6 +58,7 @@ fn main() -> eframe::Result {
             // Set here and not in `new`, so that tests never touch the user's own files.
             app.use_ignore_file(default_ignore_path());
             app.rules_folder = default_rules_folder();
+            app.switches_file = default_switches_path();
             Ok(Box::new(app))
         }),
     )
@@ -172,6 +176,9 @@ struct DeoxApp {
     show_ignored: bool,
     /// The folder with the user's own rule files.
     rules_folder: Option<PathBuf>,
+    /// The file that keeps the switched off rules, and the window that edits it while open.
+    switches_file: Option<PathBuf>,
+    rules_dialog: Option<RulesDialog>,
     error: Option<String>,
 }
 
@@ -255,6 +262,8 @@ impl DeoxApp {
             ignored: Ignored::default(),
             show_ignored: false,
             rules_folder: None,
+            switches_file: None,
+            rules_dialog: None,
             error: None,
         }
     }
@@ -291,7 +300,11 @@ impl DeoxApp {
         self.results = None;
         self.rows.clear();
         self.selected.clear();
-        let user = UserFiles { ignored: self.ignore_file.clone(), rules: self.rules_folder.clone() };
+        let user = UserFiles {
+            ignored: self.ignore_file.clone(),
+            rules: self.rules_folder.clone(),
+            switched_off: self.switches_file.clone(),
+        };
         worker::spawn_analysis(root, user, self.cancel.clone(), live, self.notifier());
     }
 
@@ -300,7 +313,42 @@ impl DeoxApp {
             || self.last_delete.is_some()
             || self.pending_uninstall.is_some()
             || self.show_ignored
+            || self.rules_dialog.is_some()
             || self.error.is_some()
+    }
+
+    fn open_rules(&mut self) {
+        let Some(list) = &self.switches_file else {
+            self.error = Some("Deox can't find a folder for the list of switched off rules.".into());
+            return;
+        };
+        match RulesDialog::open(self.rules_folder.as_deref(), list) {
+            Ok(dialog) => self.rules_dialog = Some(dialog),
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// Saves the new state of a rule. A rule switched off takes its suggestions off the screen.
+    fn switch_rule(&mut self, rule: &str, off: bool) {
+        let Some(file) = &self.switches_file else { return };
+        // Read again, so that a list that cannot be read is never overwritten.
+        let changed = SwitchedOff::load(file).and_then(|mut list| {
+            list.set(rule, off)?;
+            list.save(file)?;
+            Ok(list)
+        });
+        match changed {
+            Ok(list) => {
+                if let Some(dialog) = &mut self.rules_dialog {
+                    dialog.off = list;
+                }
+                if off {
+                    self.update_results(&HashSet::new(), |findings| findings.retain(|f| f.rule != rule));
+                    self.directory.flags_changed();
+                }
+            }
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
     }
 
     /// Where the ignored paths are kept, and what is there now.
@@ -899,14 +947,15 @@ impl DeoxApp {
                 self.filter.clear();
                 filter_changed = true;
             }
-            let ignored = self.ignored.paths().len();
-            if ignored > 0 {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(format!("Ignored paths ({ignored})")).clicked() {
-                        self.show_ignored = true;
-                    }
-                });
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Rules").on_hover_text("Choose which cleanup rules to use.").clicked() {
+                    self.open_rules();
+                }
+                let ignored = self.ignored.paths().len();
+                if ignored > 0 && ui.button(format!("Ignored paths ({ignored})")).clicked() {
+                    self.show_ignored = true;
+                }
+            });
         });
         let select_visible = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A)) && !ui.ctx().egui_wants_keyboard_input();
         if self.rows.is_empty() && !self.filter.trim().is_empty() {
@@ -1223,6 +1272,13 @@ impl DeoxApp {
         self.uninstall_dialog(ctx, escape);
         if self.show_ignored {
             self.ignored_dialog(ctx, escape);
+        }
+        let choice = self.rules_dialog.as_ref().and_then(|dialog| dialog.show(ctx));
+        match choice {
+            Some(Choice::Switch(rule, off)) => self.switch_rule(&rule, off),
+            Some(Choice::Close) => self.rules_dialog = None,
+            None if escape => self.rules_dialog = None,
+            None => {}
         }
         self.error_dialog(ctx, escape);
     }

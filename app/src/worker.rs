@@ -9,6 +9,7 @@ use deox_core::programs::{installed_programs, AppxRegistry, BloatwareList, Windo
 use deox_core::report::{add_duplicates, Finding};
 use deox_core::rules::Rules;
 use deox_core::scan::{scan_with_folders, Cancel, Index};
+use deox_core::switches::SwitchedOff;
 use deox_core::treemap::{FolderTree, LiveTree};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -43,6 +44,8 @@ pub struct UserFiles {
     pub ignored: Option<PathBuf>,
     /// The folder with the user's own rule files.
     pub rules: Option<PathBuf>,
+    /// The list of switched off rules.
+    pub switched_off: Option<PathBuf>,
 }
 
 /// What a finished scan leaves behind: every file, and the totals the map is drawn from.
@@ -142,8 +145,9 @@ fn analyze(
     live: &Mutex<LiveTree>,
     notify: &Notifier,
 ) -> anyhow::Result<Analysis> {
-    // Read first: if the list cannot be read, nothing may be suggested.
+    // Read first: if either list cannot be read, nothing may be suggested.
     let ignored = user.ignored.as_deref().map(Ignored::load).transpose()?.unwrap_or_default();
+    let switched_off = user.switched_off.as_deref().map(SwitchedOff::load).transpose()?.unwrap_or_default();
     let (own_rules, skipped_rules) = match user.rules.as_deref() {
         Some(folder) => {
             let (rules, skipped) = Rules::from_user_folder(folder);
@@ -197,8 +201,12 @@ fn analyze(
     notify.send(Msg::Folders(largest_folders(live)));
     notify.send(Msg::Status("Step 2 of 4: applying cleanup rules…".into()));
     let mut findings = Rules::builtin()?.evaluate(&index, SystemTime::now());
+    // Set aside before the user's rules are added, so that a rule of their own can take the place
+    // of a built-in one they switched off.
+    let mut silenced = switched_off.take_from(&mut findings);
     if let Some(rules) = &own_rules {
         rules.add_to(&mut findings, &index, SystemTime::now());
+        silenced.extend(switched_off.take_from(&mut findings));
     }
 
     notify.send(Msg::Status("Step 3 of 4: looking for duplicate files…".into()));
@@ -214,11 +222,68 @@ fn analyze(
     notify.send(Msg::Status("Step 4 of 4: reading installed programs…".into()));
     let mut programs = installed_programs(&WindowsRegistry);
     programs.extend(installed_programs(&AppxRegistry));
-    findings.extend(find_orphaned_appdata(root, &index, &programs, &findings, SystemTime::now()));
+    // A folder that a switched off rule knows about is no orphan: suggesting all of it would go
+    // against the choice to leave it alone.
+    let covered: Vec<Finding> = findings.iter().chain(&silenced).cloned().collect();
+    findings.extend(find_orphaned_appdata(root, &index, &programs, &covered, SystemTime::now()));
     findings.extend(BloatwareList::builtin()?.evaluate(&programs));
     ignored.filter(&mut findings);
 
     let tree = FolderTree::build(&index, &findings);
     let scanned = Some(Scanned { index, tree });
     Ok(Analysis { findings, files, unreadable, cancelled: false, scanned, skipped_rules })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// A whole analysis of a folder of its own, with the user's files in another one.
+    #[test]
+    fn a_switched_off_rule_suggests_nothing_and_the_users_rule_can_take_its_place() {
+        // The default temporary folder name starts with a dot, which would hide everything in it.
+        let dir = tempfile::Builder::new().prefix("deox-").tempdir().unwrap();
+        let long = fs::canonicalize(dir.path()).unwrap();
+        let home = PathBuf::from(long.to_string_lossy().trim_start_matches(r"\\?\"));
+        let root = home.join("scanned");
+        fs::create_dir_all(&root).unwrap();
+        let old = fs::File::create(root.join("a.tmp")).unwrap();
+        old.set_modified(SystemTime::now() - Duration::from_secs(30 * 86_400)).unwrap();
+        drop(old);
+        let user = UserFiles {
+            ignored: Some(home.join("ignored.txt")),
+            rules: Some(home.join("rules")),
+            switched_off: Some(home.join("off.txt")),
+        };
+        let run = || {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let notify = Notifier::new(tx, egui::Context::default());
+            let live = Mutex::new(LiveTree::new(&root));
+            let analysis = analyze(&root, &user, &Cancel::default(), &live, &notify).unwrap();
+            let found = analysis.findings.into_iter().filter(|f| f.path.starts_with(&root));
+            found.map(|f| f.rule).collect::<Vec<_>>()
+        };
+        // The scanned folder is under the temporary folder, so the built-in rule matches.
+        assert_eq!(run(), ["User temporary files"]);
+
+        fs::write(home.join("off.txt"), "User temporary files\n").unwrap();
+        assert!(run().is_empty());
+
+        fs::create_dir(home.join("rules")).unwrap();
+        let mine = "[[rule]]\nname = \"mine\"\ncategory = \"Temp\"\nconfidence = \"Review\"\n\
+                    path_glob = \"**/scanned/*.tmp\"\nreason = \"x\"\n";
+        fs::write(home.join("rules").join("mine.toml"), mine).unwrap();
+        assert_eq!(run(), ["mine"]);
+
+        fs::write(home.join("off.txt"), "User temporary files\nmine\n").unwrap();
+        assert!(run().is_empty());
+
+        // A list that cannot be read stops the scan.
+        fs::write(home.join("off.txt"), [0xFF, 0xFE]).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let notify = Notifier::new(tx, egui::Context::default());
+        let live = Mutex::new(LiveTree::new(&root));
+        assert!(analyze(&root, &user, &Cancel::default(), &live, &notify).is_err());
+    }
 }

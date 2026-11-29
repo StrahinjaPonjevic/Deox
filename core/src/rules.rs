@@ -207,6 +207,12 @@ impl Rules {
         Ok(Rules { files: RuleSet::new(compiled.files)?, dirs: RuleSet::new(compiled.dirs)? })
     }
 
+    /// Every rule: its name, category and reason.
+    pub fn list(&self) -> impl Iterator<Item = (&str, Category, &str)> {
+        let all = self.files.rules.iter().chain(&self.dirs.rules);
+        all.map(|rule| (rule.name.as_str(), rule.category, rule.reason.as_str()))
+    }
+
     /// Appends what these rules find to `findings`, leaving out the paths already listed there.
     pub fn add_to(&self, findings: &mut Vec<Finding>, index: &Index, now: SystemTime) {
         // Without rules there is no reason to go through every file again.

@@ -305,7 +305,7 @@ fn a_rule_can_leave_out_files_that_are_open() {
     use std::os::windows::fs::OpenOptionsExt;
     let dir = tempfile::tempdir().unwrap();
     let root = PathBuf::from(
-        std::fs::canonicalize(dir.path()).unwrap().to_string_lossy().trim_start_matches(r"\?\"),
+        std::fs::canonicalize(dir.path()).unwrap().to_string_lossy().trim_start_matches(r"\\?\"),
     );
     let (held, free) = (root.join("held.db"), root.join("free.db"));
     std::fs::write(&held, b"x").unwrap();
@@ -408,13 +408,29 @@ fn a_folder_that_only_shares_a_name_with_build_output_does_not_hide_what_is_insi
 
 #[test]
 fn a_scan_started_inside_real_build_output_offers_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap().to_string_lossy().trim_start_matches(r"\?\").to_string();
-    std::fs::write(format!(r"{root}\Cargo.toml"), b"").unwrap();
+    // The default temporary folder name starts with a dot, which would hide the nested folder anyway.
+    let dir = tempfile::Builder::new().prefix("deox-").tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap().to_string_lossy().trim_start_matches(r"\\?\").to_string();
     let output = format!(r"{root}\target\debug");
     let nested = format!(r"{output}\gen\node_modules\x.js");
+    // Under the temporary folder, which is under AppData, the built-in rules offer no folder.
+    let rules = Rules::from_toml(
+        "[[rule]]\nname = \"out\"\ncategory = \"DevArtifact\"\nconfidence = \"Review\"\nkind = \"dir\"\n\
+         path_glob = \"**/target\"\nbeside_glob = \"Cargo.toml\"\nreason = \"x\"\n\
+         [[rule]]\nname = \"modules\"\ncategory = \"DevArtifact\"\nconfidence = \"Review\"\nkind = \"dir\"\n\
+         path_glob = \"**/node_modules\"\nreason = \"x\"\n",
+    )
+    .unwrap();
+    let offered = || {
+        let mut builder = IndexBuilder::new(&output);
+        builder.file(&PathBuf::from(&nested), 10, days_ago(200));
+        rules.evaluate(&builder.finish(), now()).len()
+    };
+    assert_eq!(offered(), 1, "without a project file, `target` is an ordinary folder");
 
-    assert!(offered_folders(&output, &[&nested]).is_empty());
+    std::fs::write(format!(r"{root}\Cargo.toml"), b"").unwrap();
+
+    assert_eq!(offered(), 0);
 }
 
 #[test]

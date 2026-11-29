@@ -12,6 +12,8 @@ Browser caches are covered for the profiles of Chrome, Edge, Brave and Vivaldi, 
 
 *Ignore this path* (right click, or the button under the map) takes a file or folder out of the suggestions, now and in later scans, along with any folder that holds it. The list is kept in `%LOCALAPPDATA%\Deox\data\ignored.txt`; *Ignored paths* in the Cleanup tab shows it and takes entries back.
 
+*Rules* in the Cleanup tab lists every cleanup rule, built-in and your own, and lets you switch any of them off. The names of the switched off ones are kept in `%LOCALAPPDATA%\Deox\data\switched-off-rules.txt`. Duplicates, orphaned app data and installed programs are not found by rules.
+
 ## Safety levels
 
 | Level | Meaning |

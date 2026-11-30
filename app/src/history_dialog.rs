@@ -1,4 +1,4 @@
-//! The window that shows what was moved to the Recycle Bin, as the action log records it.
+//! The window that shows what was done with the Recycle Bin, as the action log records it.
 
 use crate::ui::{cell, dialog_width, human, items, SIZE_W};
 use deox_core::delete::{read_log, ActionLog, Outcome};
@@ -19,6 +19,7 @@ pub(crate) struct HistoryDialog {
 /// What the user did in the window.
 pub(crate) enum HistoryChoice {
     ShowLog(PathBuf),
+    EmptyBin,
     Close,
 }
 
@@ -32,7 +33,7 @@ impl HistoryDialog {
         let window = egui::Window::new("History").collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]);
         window.show(ctx, |ui| {
             ui.set_width(dialog_width(ctx, 820.0));
-            ui.label("What Deox moved to the Recycle Bin, and what it had to skip, newest first.");
+            ui.label("Items moved to the Recycle Bin or skipped, and each time it was emptied, newest first.");
             ui.label(RichText::new("Previews are not recorded. Moved items stay in the Recycle Bin until it is emptied.").weak());
             ui.add_space(6.0);
             if self.log.entries.is_empty() {
@@ -53,6 +54,12 @@ impl HistoryDialog {
                 if ui.button("Close").clicked() {
                     choice = Some(HistoryChoice::Close);
                 }
+                // Apart from the other two, so that it is not reached for by mistake.
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Empty Recycle Bin…").clicked() {
+                        choice = Some(HistoryChoice::EmptyBin);
+                    }
+                });
             });
         });
         choice
@@ -104,6 +111,7 @@ fn describe(outcome: Option<&Outcome>) -> (&'static str, &str) {
         Some(Outcome::Missing) => ("Skipped: missing", "It was already gone."),
         Some(Outcome::Changed) => ("Skipped: changed", "It changed after the scan, so it was left alone."),
         Some(Outcome::Failed(why)) => ("Failed", why),
-        None => ("No result", "The move started, but no result was recorded. Look for the item in the Recycle Bin."),
+        Some(Outcome::Emptied) => ("Emptied", "Deleted for good."),
+        None => ("No result", "It was started, but no result was recorded. Look in the Recycle Bin to see how far it got."),
     }
 }

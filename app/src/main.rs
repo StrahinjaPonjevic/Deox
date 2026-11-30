@@ -12,6 +12,7 @@ mod worker;
 use deox_core::delete::{default_log_path, launch_uninstaller, DeleteReport, Outcome};
 use deox_core::ignore::{default_ignore_path, Ignored};
 use deox_core::quick::quick_areas;
+use deox_core::recycle::{Bin, BinContents};
 use deox_core::rules::default_rules_folder;
 use deox_core::report::{Category, Confidence, Finding, Report};
 use deox_core::scan::Cancel;
@@ -60,11 +61,12 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             configure_theme(&cc.egui_ctx);
             let mut app = DeoxApp::new(cc.egui_ctx.clone());
-            // Set here and not in `new`, so that tests never touch the user's own files.
+            // Set here and not in `new`, so that tests never touch the user's own files or Recycle Bin.
             app.use_ignore_file(default_ignore_path());
             app.rules_folder = default_rules_folder();
             app.switches_file = default_switches_path();
             app.log_file = default_log_path();
+            app.bin = Some(Bin::SYSTEM);
             Ok(Box::new(app))
         }),
     )
@@ -188,6 +190,11 @@ struct DeoxApp {
     /// The action log, and the window that shows it while open.
     log_file: Option<PathBuf>,
     history: Option<HistoryDialog>,
+    /// The Recycle Bin to empty, and what it holds while the user is asked about that.
+    bin: Option<Bin>,
+    confirm_empty: Option<BinContents>,
+    /// Something that went as asked and is worth saying.
+    notice: Option<String>,
     error: Option<String>,
 }
 
@@ -214,6 +221,11 @@ fn drive_space(root: &str) -> Option<(u64, u64)> {
     Some((total, free))
 }
 
+/// Root, total and free bytes of those of `drives` that are local fixed drives.
+fn drive_spaces(drives: &[String]) -> Vec<(String, u64, u64)> {
+    drives.iter().filter_map(|d| drive_space(d).map(|(total, free)| (d.clone(), total, free))).collect()
+}
+
 /// Mounted drive roots from the system's drive bitmask; unlike probing each letter, this
 /// never touches an empty floppy or a disconnected network drive.
 fn logical_drives() -> Vec<String> {
@@ -226,7 +238,7 @@ impl DeoxApp {
     fn new(ctx: egui::Context) -> Self {
         let (tx, rx) = channel();
         let drives = logical_drives();
-        let drive_space = drives.iter().filter_map(|d| drive_space(d).map(|(total, free)| (d.clone(), total, free))).collect();
+        let drive_space = drive_spaces(&drives);
         DeoxApp {
             drive_space,
             ctx,
@@ -275,6 +287,9 @@ impl DeoxApp {
             rules_dialog: None,
             log_file: None,
             history: None,
+            bin: None,
+            confirm_empty: None,
+            notice: None,
             error: None,
         }
     }
@@ -341,7 +356,32 @@ impl DeoxApp {
             || self.show_ignored
             || self.rules_dialog.is_some()
             || self.history.is_some()
+            || self.confirm_empty.is_some()
+            || self.notice.is_some()
             || self.error.is_some()
+    }
+
+    /// Counts what the Recycle Bin holds, to ask about emptying it.
+    fn ask_to_empty(&mut self) {
+        let (Some(bin), Some(_)) = (self.bin, &self.log_file) else {
+            self.error = Some("Deox can't find a folder for its action log, so the Recycle Bin was left alone.".into());
+            return;
+        };
+        self.show_progress("Looking into the Recycle Bin…");
+        worker::spawn_bin_query(bin, self.notifier());
+    }
+
+    fn begin_empty(&mut self) {
+        let (Some(bin), Some(log)) = (self.bin, self.log_file.clone()) else { return };
+        self.show_progress("Emptying the Recycle Bin…");
+        worker::spawn_empty(bin, log, self.notifier());
+    }
+
+    /// Shows the waiting screen for a job that reports no count of its own.
+    fn show_progress(&mut self, status: &str) {
+        self.phase = Phase::Deleting;
+        self.move_progress = (0, 0);
+        self.status = status.into();
     }
 
     fn open_history(&mut self) {
@@ -548,8 +588,30 @@ impl DeoxApp {
                 }
                 self.last_delete = Some((report, self.dry_run));
             }
+            Msg::BinContents(found) => {
+                self.phase = Phase::Idle;
+                self.status.clear();
+                if found.items == 0 {
+                    self.notice = Some("The Recycle Bin is already empty.".into());
+                } else {
+                    self.confirm_empty = Some(found);
+                }
+            }
+            Msg::Emptied(emptied) => {
+                self.phase = Phase::Idle;
+                self.status.clear();
+                self.drive_space = drive_spaces(&self.drives);
+                // The explorer still shows what the bin held.
+                let rescan = if self.results.is_some() { " Scan again to see the new sizes." } else { "" };
+                self.notice = Some(format!(
+                    "Deleted {} ({}) from the Recycle Bin for good.{rescan}",
+                    items(emptied.items as usize),
+                    human(emptied.bytes)
+                ));
+            }
             Msg::Failed(message) => {
                 self.phase = Phase::Idle;
+                self.status.clear();
                 self.live_tree = None;
                 self.live_map = LiveMap::default();
                 self.error = Some(message);
@@ -655,7 +717,7 @@ impl DeoxApp {
                     }
                     ui.separator();
                     let history = ui.add_enabled(idle, egui::Button::new("History"));
-                    if history.on_hover_text("What was moved to the Recycle Bin").clicked() {
+                    if history.on_hover_text("What was moved to the Recycle Bin, and emptying it").clicked() {
                         self.open_history();
                     }
                 }
@@ -745,6 +807,9 @@ impl DeoxApp {
                     self.move_cancel.cancel();
                     self.status = "Stopping…".into();
                 }
+            } else {
+                ui.add_space(8.0);
+                ui.label(RichText::new("Please keep Deox open.").weak());
             }
         });
     }
@@ -1345,11 +1410,48 @@ impl DeoxApp {
         }
         match self.history.as_ref().and_then(|dialog| dialog.show(ctx)) {
             Some(HistoryChoice::ShowLog(log)) => self.apply_action(Action::OpenInExplorer(log)),
+            Some(HistoryChoice::EmptyBin) => {
+                self.history = None;
+                self.ask_to_empty();
+            }
             Some(HistoryChoice::Close) => self.history = None,
             None if escape => self.history = None,
             None => {}
         }
-        self.error_dialog(ctx, escape);
+        self.confirm_empty_dialog(ctx, escape);
+        if self.notice.as_deref().is_some_and(|notice| message_dialog(ctx, "Recycle Bin", notice, escape)) {
+            self.notice = None;
+        }
+        if self.error.as_deref().is_some_and(|error| message_dialog(ctx, "Couldn't complete that", error, escape)) {
+            self.error = None;
+        }
+    }
+
+    fn confirm_empty_dialog(&mut self, ctx: &egui::Context, escape: bool) {
+        let Some(found) = self.confirm_empty else { return };
+        let (mut empty, mut cancel) = (false, false);
+        let window = egui::Window::new("Empty the Recycle Bin?").collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]);
+        window.show(ctx, |ui| {
+            ui.set_width(dialog_width(ctx, 560.0));
+            ui.label(format!(
+                "Everything in your Recycle Bin, on all drives, will be deleted for good: {} ({}).",
+                items(found.items as usize),
+                human(found.bytes)
+            ));
+            ui.label("That includes what you or other programs put there, not only what Deox moved.");
+            ui.label(RichText::new("This cannot be undone.").strong());
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                empty = ui.button("Delete permanently").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if empty {
+            self.confirm_empty = None;
+            self.begin_empty();
+        } else if cancel || escape {
+            self.confirm_empty = None;
+        }
     }
 
     fn ignored_dialog(&mut self, ctx: &egui::Context, escape: bool) {
@@ -1457,6 +1559,7 @@ impl DeoxApp {
         let Some((report, dry_run)) = &self.last_delete else { return };
         let mut close = false;
         let mut move_now = false;
+        let mut empty = false;
         egui::Window::new(if *dry_run { "Check complete" } else { "Moved to Recycle Bin" })
             .collapsible(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -1514,12 +1617,18 @@ impl DeoxApp {
                         move_now = ui.button(format!("Move {} to Recycle Bin", items(ready))).clicked();
                     }
                     close = ui.button(if *dry_run && ready > 0 { "Not now" } else { "Close" }).clicked();
+                    if !*dry_run && count(|o| *o == Outcome::Deleted) > 0 {
+                        empty = ui.button("Empty Recycle Bin…").clicked();
+                    }
                 });
             });
         if move_now {
             self.last_delete = None;
             self.dry_run = false;
             self.begin_delete(self.selected_findings(), false);
+        } else if empty {
+            self.last_delete = None;
+            self.ask_to_empty();
         } else if close || escape {
             self.last_delete = None;
         }
@@ -1553,19 +1662,18 @@ impl DeoxApp {
         }
     }
 
-    fn error_dialog(&mut self, ctx: &egui::Context, escape: bool) {
-        let Some(message) = &self.error else { return };
-        let mut close = false;
-        egui::Window::new("Couldn't complete that").collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.set_width(dialog_width(ctx, 480.0));
-            ui.label(message);
-            ui.add_space(6.0);
-            close = ui.button("Close").clicked();
-        });
-        if close || escape {
-            self.error = None;
-        }
-    }
+}
+
+/// A window with a message and a button that closes it; returns whether it was closed.
+fn message_dialog(ctx: &egui::Context, title: &str, message: &str, escape: bool) -> bool {
+    let mut close = false;
+    egui::Window::new(title).collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        ui.set_width(dialog_width(ctx, 480.0));
+        ui.label(message);
+        ui.add_space(6.0);
+        close = ui.button("Close").clicked();
+    });
+    close || escape
 }
 
 impl eframe::App for DeoxApp {
@@ -1595,6 +1703,8 @@ fn describe(outcome: &Outcome) -> String {
         Outcome::Missing => "Already gone".into(),
         Outcome::Changed => "Changed since the scan".into(),
         Outcome::Failed(_) => "Windows refused to move them (hover for the technical detail)".into(),
+        // A move never ends this way.
+        Outcome::Emptied => "ok".into(),
     }
 }
 

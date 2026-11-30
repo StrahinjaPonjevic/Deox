@@ -90,7 +90,7 @@ impl<'a> ScanGuard<'a> {
 fn is_protected_resolved(path: &Path) -> bool {
     let key = key_of(path);
     // A bare drive or share root is `[prefix, root]`.
-    if key.len() <= 2 {
+    if key.len() <= 2 || in_recycle_bin(&key) {
         return true;
     }
     let zones = zones();
@@ -110,11 +110,20 @@ pub fn is_system_dir(path: &Path) -> bool {
     if key.len() <= 2 {
         return false;
     }
+    if in_recycle_bin(&key) {
+        return true;
+    }
     let zones = zones();
     zones.protected.iter().any(|z| starts_with(&key, z))
         && !zones.personal.iter().any(|z| starts_with(&key, z))
         // Related to an allowed zone, as a parent or as a subfolder; `*` matches one component.
         && !zones.allowed.iter().any(|a| a.iter().zip(&key).all(|(z, k)| z == "*" || z == k))
+}
+
+/// What sits in a Recycle Bin is deleted already: it is nothing to clean up, and no copy there
+/// can stand in for one outside, since emptying the bin takes it away.
+fn in_recycle_bin(key: &[String]) -> bool {
+    key.iter().any(|name| name == "$recycle.bin")
 }
 
 fn starts_with(key: &[String], zone: &[String]) -> bool {

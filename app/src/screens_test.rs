@@ -2,6 +2,7 @@
 //! under `target/screens`, which needs a GPU adapter; without it the tests run headless.
 
 use super::*;
+use deox_core::delete::DeleteEntry;
 use deox_core::scan::IndexBuilder;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{wgpu::WgpuTestRenderer, Harness};
@@ -953,6 +954,101 @@ fn history_without_a_log_says_so_and_one_that_cannot_be_read_is_reported() {
     h.run();
     assert!(h.state().history.is_none());
     assert!(h.state().error.as_deref().is_some_and(|e| e.contains("cannot read the action log")));
+}
+
+/// Stands in for the Recycle Bin, so that no test ever touches the real one.
+const FULL_BIN: Bin = Bin { contents: || Ok(BinContents { items: 3, bytes: 1536 }), empty: || Ok(()) };
+
+/// Steps the window until a job on another thread has reported back.
+fn wait_for(h: &mut Harness<'_, DeoxApp>, done: impl Fn(&DeoxApp) -> bool) {
+    for _ in 0..500 {
+        h.step();
+        if done(h.state()) {
+            // One more frame, so that what arrived is drawn.
+            h.step();
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("no answer from the job");
+}
+
+#[test]
+fn the_recycle_bin_is_emptied_only_after_a_confirmation() {
+    let _gpu = gpu();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("actions.log");
+    let mut h = history_harness(log.clone());
+    h.state_mut().bin = Some(FULL_BIN);
+
+    h.get_by_label("Empty Recycle Bin…").click();
+    wait_for(&mut h, |app| app.confirm_empty.is_some());
+    shot(&mut h, "empty_bin_confirm");
+    assert!(h.query_by_label_contains("on all drives, will be deleted for good: 3 items (1.5 KB).").is_some());
+    assert!(h.query_by_label("This cannot be undone.").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().confirm_empty.is_none() && h.state().phase == Phase::Idle);
+    assert!(!log.exists(), "nothing was done");
+
+    h.get_by_label("History").click();
+    h.run();
+    h.get_by_label("Empty Recycle Bin…").click();
+    wait_for(&mut h, |app| app.confirm_empty.is_some());
+    h.get_by_label("Delete permanently").click();
+    wait_for(&mut h, |app| app.notice.is_some());
+    shot(&mut h, "empty_bin_done");
+
+    assert!(h.query_by_label("Deleted 3 items (1.5 KB) from the Recycle Bin for good.").is_some());
+    assert!(fs::read_to_string(&log).unwrap().contains("\tEMPTIED\t1536\t"));
+    assert!(h.state().status.is_empty(), "the start screen does not keep saying it is busy");
+    h.get_by_label("Close").click();
+    h.run();
+    h.get_by_label("History").click();
+    h.run();
+    assert!(h.query_by_label("Emptied").is_some());
+}
+
+#[test]
+fn an_empty_recycle_bin_is_not_asked_about() {
+    let _gpu = gpu();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = history_harness(dir.path().join("actions.log"));
+    h.state_mut().bin = Some(Bin { contents: || Ok(BinContents::default()), empty: || panic!("nothing to empty") });
+
+    h.get_by_label("Empty Recycle Bin…").click();
+    wait_for(&mut h, |app| app.notice.is_some());
+
+    assert!(h.query_by_label("The Recycle Bin is already empty.").is_some());
+    assert!(h.state().confirm_empty.is_none());
+}
+
+#[test]
+fn a_move_offers_to_empty_the_recycle_bin_and_a_preview_does_not() {
+    let _gpu = gpu();
+    let report = |outcome| DeleteReport {
+        entries: vec![DeleteEntry { path: r"C:\Demo\a.tmp".into(), size: 7, outcome }],
+        ..DeleteReport::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("actions.log");
+    let mut h = results_harness(WIDE);
+    h.state_mut().log_file = Some(log);
+    h.state_mut().bin = Some(FULL_BIN);
+
+    h.state_mut().last_delete = Some((report(Outcome::WouldDelete), true));
+    h.run();
+    assert!(h.query_by_label("Empty Recycle Bin…").is_none());
+
+    h.state_mut().last_delete = Some((report(Outcome::Deleted), false));
+    shot(&mut h, "moved_report");
+    h.get_by_label("Empty Recycle Bin…").click();
+    wait_for(&mut h, |app| app.confirm_empty.is_some());
+    assert!(h.state().last_delete.is_none());
+    h.get_by_label("Delete permanently").click();
+    wait_for(&mut h, |app| app.notice.is_some());
+
+    assert!(h.query_by_label_contains("Scan again to see the new sizes.").is_some());
 }
 
 #[test]

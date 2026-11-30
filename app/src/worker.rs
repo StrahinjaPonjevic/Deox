@@ -1,6 +1,7 @@
 //! Background jobs, so the window stays responsive. Results come back as messages.
 
 use deox_core::delete::{default_log_path, delete_with_progress, DeleteReport};
+use deox_core::recycle::{empty_bin, Bin, BinContents};
 use eframe::egui;
 use deox_core::dupes::find_duplicates;
 use deox_core::ignore::Ignored;
@@ -67,6 +68,10 @@ pub enum Msg {
     Moved(usize, usize),
     Analysis(Box<Analysis>),
     Deleted(DeleteReport),
+    /// What the Recycle Bin holds, before the user is asked about emptying it.
+    BinContents(BinContents),
+    /// What emptying the Recycle Bin deleted.
+    Emptied(BinContents),
     Failed(String),
 }
 
@@ -116,6 +121,24 @@ pub fn spawn_analysis(
     run_job(notify, move |notify| match analyze(target, &user, &cancel, &live, notify) {
         Ok(analysis) => notify.send(Msg::Analysis(Box::new(analysis))),
         Err(e) => notify.send(Msg::Failed(format!("The scan could not finish: {e:#}"))),
+    });
+}
+
+/// A full Recycle Bin takes a while to count, so even looking happens off the window's thread.
+pub fn spawn_bin_query(bin: Bin, notify: Notifier) {
+    run_job(notify, move |notify| match (bin.contents)() {
+        Ok(found) => notify.send(Msg::BinContents(found)),
+        Err(e) => notify.send(Msg::Failed(format!("{e:#}"))),
+    });
+}
+
+/// Deletes everything in the Recycle Bin for good. The user must have confirmed it.
+pub fn spawn_empty(bin: Bin, log: PathBuf, notify: Notifier) {
+    run_job(notify, move |notify| match empty_bin(bin, &log) {
+        Ok(emptied) => notify.send(Msg::Emptied(emptied)),
+        Err(e) => notify.send(Msg::Failed(format!(
+            "The Recycle Bin could not be emptied: {e:#}\nSome of what was in it may be gone already."
+        ))),
     });
 }
 

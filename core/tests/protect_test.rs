@@ -37,6 +37,15 @@ fn user_data_folders_are_protected() {
 }
 
 #[test]
+fn the_recycle_bin_of_every_drive_is_protected() {
+    assert!(p(r"C:\$Recycle.Bin\S-1-5-21-1\$RAB12CD\node_modules"));
+    assert!(p(r"D:\$RECYCLE.BIN\S-1-5-21-1\$RAB12CD.tmp"));
+    // Even where its contents would otherwise be fair game.
+    assert!(is_protected(&std::env::temp_dir().join(r"$Recycle.Bin\foo.tmp")));
+    assert!(is_system_dir(Path::new(r"C:\$Recycle.Bin")));
+}
+
+#[test]
 fn temp_files_are_not_protected() {
     assert!(!is_protected(&std::env::temp_dir().join("foo.tmp")));
     assert!(!p(r"C:\Windows\Temp\x"));

@@ -29,10 +29,12 @@ pub enum Outcome {
     Changed,
     /// The system refused, for example because the file is in use.
     Failed(String),
+    /// The whole Recycle Bin was deleted for good; only found in the log.
+    Emptied,
 }
 
 impl Outcome {
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         match self {
             Outcome::Deleted => "DELETED".into(),
             Outcome::WouldDelete => "DRY-RUN".into(),
@@ -40,6 +42,7 @@ impl Outcome {
             Outcome::NotDeletable => "SKIPPED:not-deletable".into(),
             Outcome::Missing => "SKIPPED:missing".into(),
             Outcome::Changed => "SKIPPED:changed".into(),
+            Outcome::Emptied => "EMPTIED".into(),
             Outcome::Failed(why) => format!("FAILED:{}", why.replace(['\t', '\r', '\n'], " ")),
         }
     }
@@ -52,6 +55,7 @@ impl Outcome {
             "SKIPPED:not-deletable" => Outcome::NotDeletable,
             "SKIPPED:missing" => Outcome::Missing,
             "SKIPPED:changed" => Outcome::Changed,
+            "EMPTIED" => Outcome::Emptied,
             _ => Outcome::Failed(label.strip_prefix("FAILED:")?.into()),
         })
     }
@@ -115,7 +119,8 @@ pub fn delete_with_progress(
         done += 1;
         if let Some(file) = log_file.borrow_mut().as_mut() {
             while let Some(Some(outcome)) = outcomes.get(logged) {
-                log_result(file, &findings[logged], outcome)?;
+                let finding = &findings[logged];
+                log_line(file, &outcome.label(), finding.size, &finding.path)?;
                 logged += 1;
             }
         }
@@ -152,7 +157,7 @@ pub fn delete_with_progress(
     if let Some(file) = log_file.borrow_mut().as_mut() {
         for (finding, outcome) in findings.iter().zip(&outcomes).skip(logged) {
             if let Some(outcome) = outcome {
-                log_result(file, finding, outcome)?;
+                log_line(file, &outcome.label(), finding.size, &finding.path)?;
             }
         }
     }
@@ -166,8 +171,8 @@ pub fn delete_with_progress(
     Ok(DeleteReport { entries, cancelled, not_attempted })
 }
 
-fn log_result(file: &mut fs::File, finding: &Finding, outcome: &Outcome) -> Result<()> {
-    let line = format!("{}\t{}\t{}\t{}\n", timestamp(), outcome.label(), finding.size, finding.path.display());
+pub(crate) fn log_line(file: &mut fs::File, label: &str, size: u64, path: &Path) -> Result<()> {
+    let line = format!("{}\t{label}\t{size}\t{}\n", timestamp(), path.display());
     file.write_all(line.as_bytes()).context("cannot write the action log")
 }
 
@@ -245,7 +250,7 @@ fn dir_size(dir: &Path) -> Option<u64> {
     everything.errors.is_empty().then(|| everything.files.iter().map(|f| f.size).sum())
 }
 
-fn open_log(path: &Path) -> Result<fs::File> {
+pub(crate) fn open_log(path: &Path) -> Result<fs::File> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
     }
@@ -266,9 +271,10 @@ fn timestamp() -> String {
 pub struct LogEntry {
     /// When the line was written, in UTC, such as `2026-11-30T14:05:09Z`.
     pub time: String,
-    /// `None`: a move was announced and no result was ever written, so the item may be gone.
+    /// `None`: an action was announced and no result was ever written, so it may have happened.
     pub outcome: Option<Outcome>,
     pub size: u64,
+    /// For an emptied Recycle Bin, a few words saying so instead of a path.
     pub path: PathBuf,
 }
 
@@ -280,8 +286,8 @@ pub struct ActionLog {
     pub unreadable: usize,
 }
 
-/// Reads the log that [`delete`] writes; empty if nothing was ever logged. A move and the line
-/// that announced it make one entry.
+/// Reads the action log; empty if nothing was ever logged. An action and the line that announced
+/// it make one entry.
 pub fn read_log(log: &Path) -> Result<ActionLog> {
     // shortcut: the whole log is read at once; read it from the end, a page at a time, if it
     // grows to hundreds of megabytes.
@@ -292,17 +298,17 @@ pub fn read_log(log: &Path) -> Result<ActionLog> {
     };
     let text = String::from_utf8_lossy(&bytes);
     let mut read = ActionLog::default();
-    // Where the announced moves that still have no result are, by path.
+    // Where the announced actions that still have no result are, by path.
     let mut announced: HashMap<&str, usize> = HashMap::new();
     for line in text.lines() {
         let Some((time, outcome, size, path)) = parse_line(line) else {
             read.unreadable += 1;
             continue;
         };
-        // Only moves are announced. A skipped item has no announcement, so its line must not
-        // stand in for the result of an earlier, interrupted move of the same path.
+        // A skipped item has no announcement, so its line must not stand in for the result of an
+        // earlier, interrupted action on the same path.
         let settles = match outcome {
-            Some(Outcome::Deleted | Outcome::Failed(_)) => announced.remove(path),
+            Some(Outcome::Deleted | Outcome::Emptied | Outcome::Failed(_)) => announced.remove(path),
             None => {
                 announced.insert(path, read.entries.len());
                 None

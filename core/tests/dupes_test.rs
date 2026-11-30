@@ -47,6 +47,17 @@ fn copies_under_dot_names_are_left_to_their_tools() {
     assert!(find(&dir.path().join(".git/objects")).groups.is_empty());
 }
 
+/// A copy in the Recycle Bin is gone once the bin is emptied, so it must never be the one kept.
+#[test]
+fn copies_in_the_recycle_bin_are_not_compared() {
+    let dir = temp_dir();
+    write(&dir.path().join("$Recycle.Bin/S-1-5-21/$R1.txt"), b"same content");
+    write(&dir.path().join("real.txt"), b"same content");
+
+    assert!(find(dir.path()).groups.is_empty());
+    assert!(find(&dir.path().join("$Recycle.Bin")).groups.is_empty());
+}
+
 #[test]
 fn same_name_or_size_with_different_content_is_not_a_duplicate() {
     let dir = temp_dir();

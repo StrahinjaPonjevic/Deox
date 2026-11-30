@@ -2,7 +2,7 @@
 
 Deox scans a disk or folder on Windows 11 and shows what takes space and is probably unnecessary: temporary files, application caches, development artifacts such as `node_modules` and build output, large files that were forgotten (archives, disc images, virtual disks and installers over 100 MB in your user folder, unchanged for six months), duplicate files and preinstalled bloatware. Every item comes with a reason and a safety level.
 
-**Deox suggests, you decide.** Nothing is deleted without your confirmation, and deletion only moves items to the Recycle Bin. Everything runs locally; there is no network access and no telemetry.
+**Deox suggests, you decide.** Nothing is deleted without your confirmation, and cleaning only moves items to the Recycle Bin. Emptying the bin is a separate step: *Empty Recycle Bin* (after a move, or in *History*) shows how much it holds and asks first, because that cannot be undone. Everything runs locally; there is no network access and no telemetry.
 
 A running scan can be paused and resumed (Space) or cancelled.
 
@@ -24,7 +24,7 @@ Browser caches are covered for the profiles of Chrome, Edge, Brave and Vivaldi, 
 | Review | Probably unneeded, but worth a look first; never preselected. |
 | Info | Installed programs. Deox only reports them; removal goes through the program's own uninstaller. |
 
-System and personal folders (Windows, Program Files, ProgramData, Documents, Pictures, Desktop, Videos, AppData\Roaming, OneDrive) are protected and are checked again at the moment of deletion. They are measured and shown in Disk Explorer, but nothing in them is suggested for removal, apart from a short list of caches and temporary folders. Sizes count every name of a hard-linked file, so a whole drive can add up to more than it uses. Links and junctions are never followed. An item that changed since the scan is skipped. Every action is appended to `%LOCALAPPDATA%\Deox\data\actions.log`; *History* in the top bar lists them, newest first, with what was moved, skipped or refused.
+System and personal folders (Windows, Program Files, ProgramData, Documents, Pictures, Desktop, Videos, AppData\Roaming, OneDrive) are protected and are checked again at the moment of deletion. They are measured and shown in Disk Explorer, but nothing in them is suggested for removal, apart from a short list of caches and temporary folders. Sizes count every name of a hard-linked file, so a whole drive can add up to more than it uses. Links and junctions are never followed. An item that changed since the scan is skipped. Nothing inside a Recycle Bin is suggested or compared for duplicates. Every action is appended to `%LOCALAPPDATA%\Deox\data\actions.log`; *History* in the top bar lists them, newest first, with what was moved, skipped, refused or emptied.
 
 "Preview only" is on by default in the confirmation window: it runs every check and reports what would happen without touching anything.
 

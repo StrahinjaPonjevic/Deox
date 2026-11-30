@@ -3,9 +3,9 @@
 use deox_core::delete::{default_log_path, delete_with_progress, DeleteReport};
 use deox_core::recycle::{empty_bin, Bin, BinContents};
 use eframe::egui;
-use deox_core::dupes::find_duplicates;
-use deox_core::ignore::Ignored;
+use deox_core::dupes::{find_duplicates, keep_references};
 use deox_core::orphans::find_orphaned_appdata;
+use deox_core::path_list::PathList;
 use deox_core::programs::{installed_programs, AppxRegistry, BloatwareList, WindowsRegistry};
 use deox_core::quick::Area;
 use deox_core::report::{add_duplicates, Finding};
@@ -44,6 +44,8 @@ pub struct Analysis {
 pub struct UserFiles {
     /// The list of ignored paths.
     pub ignored: Option<PathBuf>,
+    /// The list of reference folders.
+    pub references: Option<PathBuf>,
     /// The folder with the user's own rule files.
     pub rules: Option<PathBuf>,
     /// The list of switched off rules.
@@ -177,8 +179,9 @@ fn analyze(
     live: &Mutex<LiveTree>,
     notify: &Notifier,
 ) -> anyhow::Result<Analysis> {
-    // Read first: if either list cannot be read, nothing may be suggested.
-    let ignored = user.ignored.as_deref().map(Ignored::load).transpose()?.unwrap_or_default();
+    // Read first: if any of the lists cannot be read, nothing may be suggested.
+    let ignored = user.ignored.as_deref().map(PathList::load).transpose()?.unwrap_or_default();
+    let references = user.references.as_deref().map(PathList::load).transpose()?.unwrap_or_default();
     let switched_off = user.switched_off.as_deref().map(SwitchedOff::load).transpose()?.unwrap_or_default();
     let (own_rules, skipped_rules) = match user.rules.as_deref() {
         Some(folder) => {
@@ -282,6 +285,8 @@ fn analyze(
         findings.extend(find_orphaned_appdata(&index.root, index, &programs, &covered, SystemTime::now()));
     }
     findings.extend(BloatwareList::builtin()?.evaluate(&programs));
+    // Before the ignored paths go, so that a copy in a reference folder can take over its group.
+    keep_references(&mut findings, &references);
     ignored.filter(&mut findings);
 
     // The totals of a few folders would pass for those of the drive, so there are none.
@@ -311,6 +316,7 @@ mod tests {
         drop(old);
         let user = UserFiles {
             ignored: Some(home.join("ignored.txt")),
+            references: None,
             rules: Some(home.join("rules")),
             switched_off: Some(home.join("off.txt")),
         };
@@ -344,6 +350,39 @@ mod tests {
         let notify = Notifier::new(tx, egui::Context::default());
         let live = Mutex::new(LiveTree::new(&root));
         assert!(analyze(Target::Folder(root.clone()), &user, &Cancel::default(), &live, &notify).is_err());
+    }
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    /// A whole analysis keeps the copy in a reference folder and offers the one outside it,
+    /// although the one outside is older.
+    #[test]
+    fn the_copy_in_a_reference_folder_is_the_one_kept() {
+        let dir = tempfile::Builder::new().prefix("deox-").tempdir().unwrap();
+        let long = std::fs::canonicalize(dir.path()).unwrap();
+        let home = PathBuf::from(long.to_string_lossy().trim_start_matches(r"\\?\"));
+        let root = home.join("scanned");
+        let (loose, original) = (root.join("loose.bin"), root.join("originals").join("original.bin"));
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        for (path, age) in [(&loose, 20), (&original, 10)] {
+            std::fs::write(path, vec![7; MIN_DUPLICATE_SIZE as usize]).unwrap();
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(age * 86_400)).unwrap();
+        }
+        let list = home.join("references.txt");
+        std::fs::write(&list, format!("{}\n", original.parent().unwrap().display())).unwrap();
+        let user = UserFiles { references: Some(list), ..UserFiles::default() };
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let notify = Notifier::new(tx, egui::Context::default());
+        let live = Mutex::new(LiveTree::new(&root));
+
+        let analysis = analyze(Target::Folder(root.clone()), &user, &Cancel::default(), &live, &notify).unwrap();
+
+        let copies: Vec<_> = analysis.findings.into_iter().filter_map(|f| Some((f.path, f.kept?.path))).collect();
+        assert_eq!(copies, [(loose, original)]);
     }
 }
 

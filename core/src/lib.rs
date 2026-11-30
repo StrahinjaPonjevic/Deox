@@ -1,9 +1,9 @@
 pub mod delete;
 pub mod dupes;
-pub mod ignore;
 mod lines;
 mod listing;
 pub mod orphans;
+pub mod path_list;
 pub mod programs;
 pub mod protect;
 pub mod quick;

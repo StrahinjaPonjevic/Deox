@@ -12,6 +12,8 @@ Results open in **Disk Explorer**. Above is a directory tree of every folder and
 
 Duplicate files are listed in groups: the copy that stays, a protected one if there is any and otherwise the oldest, and under it the spare copies, which are never preselected. A spare copy is moved only while the kept one is unchanged since the scan and is not being removed itself, alone or with its folder.
 
+You choose which copy stays: *Keep this copy instead* (right click on a spare copy) changes one group, and *Keep…* beside *Duplicate files* keeps the oldest, the newest or the shortest path in every group, except where the kept copy is a protected one. Folders that hold your originals can be made **reference folders** (right click on a duplicate, or *Reference folders* in the Cleanup tab): a copy there is the one kept, and nothing in them is suggested at all. The list is kept in `%LOCALAPPDATA%\Deox\data\reference-folders.txt`.
+
 Browser caches are covered for the profiles of Chrome, Edge, Brave and Vivaldi, for Opera and for Firefox. Only cache folders are suggested: bookmarks, passwords, history and website data are left alone.
 
 *Ignore this path* (right click, or the button under the map) takes a file or folder out of the suggestions, now and in later scans, along with any folder that holds it. The list is kept in `%LOCALAPPDATA%\Deox\data\ignored.txt`; *Ignored paths* in the Cleanup tab shows it and takes entries back.

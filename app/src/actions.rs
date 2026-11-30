@@ -1,5 +1,6 @@
 //! What can be done with a file or folder, wherever it is shown.
 
+use deox_core::dupes::Keep;
 use eframe::egui;
 use std::ffi::OsString;
 use std::io;
@@ -19,6 +20,12 @@ pub(crate) enum Action {
     CopyPath(PathBuf),
     /// Never suggest anything at or below this path.
     Ignore(PathBuf),
+    /// Keep this spare copy instead of the one its group keeps.
+    KeepThis(PathBuf),
+    /// Choose the copy to keep in every group of duplicates.
+    KeepBy(Keep),
+    /// Treat this folder as holding originals.
+    AddReference(PathBuf),
 }
 
 /// Buttons that concern the suggestions at and below `path`.
@@ -51,6 +58,15 @@ pub(crate) fn ignore_button(ui: &mut egui::Ui, path: &Path) -> Option<Action> {
     let button = ui.button("Ignore this path");
     let hint = "Nothing here is suggested again. Undo it from the Cleanup tab.";
     button.on_hover_text(hint).clicked().then(|| Action::Ignore(path.to_path_buf()))
+}
+
+/// The button that makes the folder of a duplicate a reference folder. A whole drive is not
+/// offered: nothing on it would be suggested any more.
+pub(crate) fn reference_button(ui: &mut egui::Ui, path: &Path) -> Option<Action> {
+    let folder = path.parent().filter(|folder| folder.parent().is_some())?;
+    let button = ui.button("Use its folder as reference");
+    let hint = format!("Nothing in {} is suggested, and among duplicates its copy is the one kept.", folder.display());
+    button.on_hover_text(hint).clicked().then(|| Action::AddReference(folder.to_path_buf()))
 }
 
 /// The context menu of an entry in the explorer.

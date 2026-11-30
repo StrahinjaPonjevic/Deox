@@ -202,7 +202,7 @@ fn duplicates_harness(size: egui::Vec2) -> Harness<'static, DeoxApp> {
         (r"Downloads\d4.bin", 870_000, r"Downloads\d3.bin"),
         (r"Downloads\d5.bin", 100_000, r"Temp\t0.bin"),
     ] {
-        let kept = Some(KeptCopy { path: root.join(kept), modified: None });
+        let kept = Some(KeptCopy { path: root.join(kept), modified: None, protected: false });
         findings.push(Finding { kept, ..finding(&root.join(spare), size, Category::Duplicate, Confidence::Review) });
     }
     harness(size, move |app| {
@@ -275,11 +275,100 @@ fn a_kept_copy_leads_to_its_place_and_takes_its_group_when_it_is_moved() {
 }
 
 #[test]
+fn a_spare_copy_can_be_kept_instead_and_the_selection_changes_places() {
+    let _gpu = gpu();
+    let mut h = duplicates_harness(WIDE);
+    let state = h.state_mut();
+    let findings = &state.results.as_ref().unwrap().report.findings;
+    let d1 = findings.iter().position(|f| f.path.ends_with("d1.bin")).unwrap();
+    state.selected.insert(d1);
+    h.run();
+
+    h.get_by_label("d1.bin").click_secondary();
+    h.run();
+    h.get_by_label("Keep this copy instead").click();
+    h.run();
+
+    let expected = ["d3.bin kept, 1", "d4.bin", "d1.bin kept, 2", "d0.bin", "d2.bin", "t0.bin kept, 1", "d5.bin"];
+    assert_eq!(duplicate_lines(h.state()), expected);
+    let state = h.state();
+    let findings = &state.results.as_ref().unwrap().report.findings;
+    let selected = |name: &str| state.selected.iter().any(|i| findings[*i].path.ends_with(name));
+    assert!(selected("d0.bin") && !selected("d2.bin"), "d0 took the place of the selected d1");
+
+    // An ignored copy that stops being the kept one is still left alone.
+    h.state_mut().ignored.add(Path::new(r"C:\Demo\Downloads\d3.bin")).unwrap();
+    h.get_by_label("d4.bin").click_secondary();
+    h.run();
+    h.get_by_label("Keep this copy instead").click();
+    h.run();
+    assert_eq!(duplicate_lines(h.state()), expected[2..]);
+}
+
+#[test]
+fn one_menu_choice_changes_the_kept_copy_of_every_group() {
+    let _gpu = gpu();
+    let mut h = duplicates_harness(NARROW);
+    let results = h.state_mut().results.as_mut().unwrap();
+    for finding in results.report.findings.iter_mut().filter(|f| f.path.ends_with("d2.bin")) {
+        finding.modified = Some(std::time::SystemTime::UNIX_EPOCH);
+    }
+    h.run();
+
+    h.get_by_label("Keep…").click();
+    h.run();
+    shot(&mut h, "duplicates_keep_menu");
+    h.get_by_label("The newest copy").click();
+    h.run();
+
+    // Only d2 has a time at all, so it is the newest of its group and the others stay as they were.
+    let expected = ["d3.bin kept, 1", "d4.bin", "d2.bin kept, 2", "d0.bin", "d1.bin", "t0.bin kept, 1", "d5.bin"];
+    assert_eq!(duplicate_lines(h.state()), expected);
+}
+
+#[test]
+fn a_reference_folder_takes_over_its_groups_until_it_is_removed_from_the_list() {
+    let _gpu = gpu();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("references.txt");
+    let mut h = duplicates_harness(SMALLEST);
+    h.state_mut().use_reference_file(Some(file.clone()));
+    h.run();
+
+    h.get_by_label("d5.bin").click_secondary();
+    h.run();
+    h.get_by_label("Use its folder as reference").click();
+    h.run();
+
+    assert_eq!(fs::read_to_string(&file).unwrap().trim(), r"C:\Demo\Downloads");
+    // Nothing in Downloads is offered any more; the copy of d5 outside it is.
+    assert_eq!(duplicate_lines(h.state()), ["d5.bin kept, 1", "t0.bin"]);
+
+    // The row of buttons holds up with a filter and both lists in use.
+    h.state_mut().ignored.add(Path::new(r"C:\Elsewhere")).unwrap();
+    h.state_mut().filter = "bin".into();
+    h.state_mut().rebuild_rows();
+    shot(&mut h, "duplicates_reference");
+    let (matches, ignored) = (h.get_by_label("1 match").rect(), h.get_by_label("Ignored paths (1)").rect());
+    assert!(matches.max.x < ignored.min.x, "{matches:?} {ignored:?}");
+
+    h.get_by_label("Reference folders (1)").click();
+    shot(&mut h, "reference_dialog");
+    h.get_by_label("Remove").click();
+    h.run();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "");
+    assert!(h.query_by_label("No reference folder yet.").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(!h.state().show_references);
+}
+
+#[test]
 fn a_long_kept_name_leaves_room_for_the_warning_beside_it() {
     let _gpu = gpu();
     let temp = Path::new(r"C:\Demo\Temp");
     let name = "quarterly-financial-report-final-version-reviewed-and-approved-copy.bin";
-    let kept = Some(KeptCopy { path: temp.join(name), modified: None });
+    let kept = Some(KeptCopy { path: temp.join(name), modified: None, protected: false });
     let findings = vec![
         finding(temp, 2_000_000, Category::Temp, Confidence::Safe),
         Finding { kept, ..finding(Path::new(r"C:\Demo\spare.bin"), 100_000, Category::Duplicate, Confidence::Review) },
@@ -927,7 +1016,7 @@ fn a_list_that_cannot_be_read_is_reported_and_left_alone() {
     h.get_by_label("Ignore this path").click();
     h.run();
 
-    assert!(h.state().error.as_deref().is_some_and(|e| e.contains("cannot read the ignored paths")));
+    assert!(h.state().error.as_deref().is_some_and(|e| e.contains("cannot read the list of paths")));
     assert_eq!(h.state().results.as_ref().unwrap().report.findings.len(), 4);
     assert_eq!(fs::read(dir.path().join("ignored.txt")).unwrap(), damaged);
 }

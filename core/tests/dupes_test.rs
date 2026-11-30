@@ -1,8 +1,11 @@
-use deox_core::dupes::{find_duplicates, Duplicates};
-use deox_core::report::{Category, Confidence};
+use deox_core::delete::{delete, Outcome};
+use deox_core::dupes::{find_duplicates, keep_by, keep_references, keep_this, Duplicates, Keep};
+use deox_core::path_list::PathList;
+use deox_core::report::{Category, Confidence, Finding, KeptCopy};
 use deox_core::scan::{scan, Cancel};
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 fn write(path: &Path, content: &[u8]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -123,6 +126,112 @@ fn at_least_one_copy_always_remains() {
     assert!(findings.iter().all(|f| f.size == 12 && !f.reason.is_empty()));
     let kept = &group.files[0];
     assert!(findings.iter().all(|f| f.kept.as_ref().is_some_and(|k| k.path == kept.path && k.modified == kept.modified)));
+}
+
+/// A spare copy as a search reports it; times are seconds after 1970.
+fn spare(path: &str, time: u64, kept: (&str, u64)) -> Finding {
+    let at = |seconds| Some(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds));
+    Finding {
+        path: path.into(),
+        size: 10,
+        modified: at(time),
+        category: Category::Duplicate,
+        confidence: Confidence::Review,
+        rule: "Duplicate files".into(),
+        reason: String::new(),
+        uninstall: None,
+        kept: Some(KeptCopy { path: kept.0.into(), modified: at(kept.1), protected: false }),
+    }
+}
+
+/// Each spare copy with the copy it duplicates.
+fn pairs(findings: &[Finding]) -> Vec<(&str, &str)> {
+    let mut pairs: Vec<_> = findings
+        .iter()
+        .filter_map(|f| Some((f.path.to_str()?, f.kept.as_ref()?.path.to_str()?)))
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+#[test]
+fn another_copy_can_be_kept_and_the_rest_may_still_be_moved() {
+    let dir = temp_dir();
+    for (age, name) in [(30, "a"), (20, "b"), (10, "c")] {
+        write(&dir.path().join(name), b"three copies");
+        let file = fs::File::options().write(true).open(dir.path().join(name)).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(age * 86_400)).unwrap();
+    }
+    let mut findings = find(dir.path()).groups[0].findings();
+    let [a, b, c] = ["a", "b", "c"].map(|name| dir.path().join(name));
+    assert!(findings.iter().all(|f| f.kept.as_ref().unwrap().path == a), "the oldest to begin with");
+
+    let swaps = keep_this(&mut findings, &c);
+
+    assert_eq!(swaps, [(c.clone(), a.clone())]);
+    let mut spares: Vec<_> = findings.iter().map(|f| f.path.clone()).collect();
+    spares.sort();
+    assert_eq!(spares, [a, b]);
+    assert!(findings.iter().all(|f| f.kept.as_ref().unwrap().path == c && f.reason.ends_with("c")));
+    // The check made before a move agrees: what each copy now relies on is what is on disk.
+    let report = delete(&findings, true, &dir.path().join("actions.log")).unwrap();
+    assert!(report.entries.iter().all(|e| e.outcome == Outcome::WouldDelete));
+}
+
+#[test]
+fn a_protected_copy_that_makes_way_is_never_offered() {
+    let mut findings = vec![spare(r"C:\b", 2, (r"C:\a", 1)), spare(r"C:\c", 3, (r"C:\a", 1))];
+    findings.iter_mut().for_each(|f| f.kept.as_mut().unwrap().protected = true);
+
+    assert!(keep_this(&mut findings, Path::new(r"C:\c")).is_empty(), "nothing became spare");
+
+    assert_eq!(pairs(&findings), [(r"C:\b", r"C:\c")]);
+    assert!(!findings[0].kept.as_ref().unwrap().protected);
+}
+
+#[test]
+fn one_choice_picks_the_kept_copy_of_every_group() {
+    let first = (r"C:\x\long name.bin", 1);
+    let mut protected = spare(r"C:\y\spare.bin", 9, (r"C:\y\p.bin", 5));
+    protected.kept.as_mut().unwrap().protected = true;
+    let mut findings = vec![spare(r"C:\x\b.bin", 3, first), spare(r"C:\x\cc.bin", 2, first), protected];
+
+    keep_by(&mut findings, Keep::Newest);
+    assert_eq!(
+        pairs(&findings),
+        [(r"C:\x\cc.bin", r"C:\x\b.bin"), (r"C:\x\long name.bin", r"C:\x\b.bin"), (r"C:\y\spare.bin", r"C:\y\p.bin")]
+    );
+
+    assert!(keep_by(&mut findings, Keep::ShortestPath).iter().all(|(kept, _)| kept.ends_with("b.bin")));
+    assert!(keep_by(&mut findings, Keep::Newest).is_empty(), "nothing changes when the choice already holds");
+
+    keep_by(&mut findings, Keep::Oldest);
+    assert_eq!(pairs(&findings)[0], (r"C:\x\b.bin", r"C:\x\long name.bin"));
+}
+
+#[test]
+fn a_reference_folder_keeps_its_copy_and_offers_nothing() {
+    let outside = (r"C:\Downloads\a.zip", 1);
+    let listed = |path: &str, category| Finding { category, kept: None, ..spare(path, 1, outside) };
+    let mut findings = vec![
+        spare(r"C:\Archive\Originals\b.zip", 2, outside),
+        spare(r"C:\Archive\Originals\c.zip", 3, outside),
+        spare(r"C:\Temp\d.zip", 4, outside),
+        listed(r"C:\Downloads\a.zip", Category::OldLarge),
+        listed(r"C:\Archive\Originals\old.tmp", Category::Temp),
+        // Moving this folder would take the reference folder along.
+        listed(r"C:\Archive", Category::DevArtifact),
+        listed(r"C:\Temp\other.tmp", Category::Temp),
+    ];
+    let mut references = PathList::default();
+    references.add(Path::new(r"c:\archive\ORIGINALS")).unwrap();
+
+    keep_references(&mut findings, &references);
+
+    let b = r"C:\Archive\Originals\b.zip";
+    assert_eq!(pairs(&findings), [(r"C:\Downloads\a.zip", b), (r"C:\Temp\d.zip", b)]);
+    assert_eq!(findings.len(), 3, "besides them only the temporary file elsewhere");
+    assert!(keep_by(&mut findings, Keep::Newest).is_empty(), "the reference copy stays the kept one");
 }
 
 #[test]

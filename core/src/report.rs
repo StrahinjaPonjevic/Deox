@@ -47,6 +47,8 @@ pub struct Finding {
 pub struct KeptCopy {
     pub path: PathBuf,
     pub modified: Option<SystemTime>,
+    /// Never offered for deletion, so it is not listed among the spare copies if another is kept.
+    pub protected: bool,
 }
 
 /// Adds the spare copies found by the duplicate search. A file also listed as old and large

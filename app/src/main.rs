@@ -9,8 +9,10 @@ mod tree;
 mod ui;
 mod worker;
 
+use anyhow::Context as _;
 use deox_core::delete::{default_log_path, launch_uninstaller, DeleteReport, Outcome};
-use deox_core::ignore::{default_ignore_path, Ignored};
+use deox_core::dupes::{keep_by, keep_references, keep_this, Keep};
+use deox_core::path_list::{default_ignore_path, default_reference_path, PathList};
 use deox_core::quick::quick_areas;
 use deox_core::recycle::{Bin, BinContents};
 use deox_core::rules::default_rules_folder;
@@ -64,6 +66,7 @@ fn main() -> eframe::Result {
             let mut app = DeoxApp::new(cc.egui_ctx.clone());
             // Set here and not in `new`, so that tests never touch the user's own files or Recycle Bin.
             app.use_ignore_file(default_ignore_path());
+            app.use_reference_file(default_reference_path());
             app.rules_folder = default_rules_folder();
             app.switches_file = default_switches_path();
             app.log_file = default_log_path();
@@ -183,8 +186,12 @@ struct DeoxApp {
     pending_uninstall: Option<usize>,
     /// The file that keeps the ignored paths, and the paths in it.
     ignore_file: Option<PathBuf>,
-    ignored: Ignored,
+    ignored: PathList,
     show_ignored: bool,
+    /// The file that keeps the reference folders, and the folders in it.
+    reference_file: Option<PathBuf>,
+    references: PathList,
+    show_references: bool,
     /// The folder with the user's own rule files.
     rules_folder: Option<PathBuf>,
     /// The file that keeps the switched off rules, and the window that edits it while open.
@@ -283,8 +290,11 @@ impl DeoxApp {
             last_delete: None,
             pending_uninstall: None,
             ignore_file: None,
-            ignored: Ignored::default(),
+            ignored: PathList::default(),
             show_ignored: false,
+            reference_file: None,
+            references: PathList::default(),
+            show_references: false,
             rules_folder: None,
             switches_file: None,
             rules_dialog: None,
@@ -346,6 +356,7 @@ impl DeoxApp {
         self.selected.clear();
         let user = UserFiles {
             ignored: self.ignore_file.clone(),
+            references: self.reference_file.clone(),
             rules: self.rules_folder.clone(),
             switched_off: self.switches_file.clone(),
         };
@@ -357,6 +368,7 @@ impl DeoxApp {
             || self.last_delete.is_some()
             || self.pending_uninstall.is_some()
             || self.show_ignored
+            || self.show_references
             || self.rules_dialog.is_some()
             || self.history.is_some()
             || self.confirm_empty.is_some()
@@ -434,26 +446,27 @@ impl DeoxApp {
 
     /// Where the ignored paths are kept, and what is there now.
     fn use_ignore_file(&mut self, file: Option<PathBuf>) {
-        match file.as_deref().map(Ignored::load).transpose() {
-            Ok(list) => self.ignored = list.unwrap_or_default(),
-            Err(e) => self.error = Some(format!("{e:#}")),
-        }
+        self.ignored = self.load_list(file.as_deref());
         self.ignore_file = file;
     }
 
-    /// Applies `change` to the list on disk. The file is read again first, so a list that cannot
-    /// be read is never overwritten. Returns whether the change was saved.
-    fn change_ignored(&mut self, change: impl FnOnce(&mut Ignored) -> anyhow::Result<()>) -> bool {
-        let Some(file) = &self.ignore_file else {
-            self.error = Some("Deox can't find a folder for the list of ignored paths.".into());
-            return false;
-        };
-        let changed = Ignored::load(file).and_then(|mut list| {
-            change(&mut list)?;
-            list.save(file)?;
-            Ok(list)
-        });
-        match changed {
+    /// Where the reference folders are kept, and what is there now.
+    fn use_reference_file(&mut self, file: Option<PathBuf>) {
+        self.references = self.load_list(file.as_deref());
+        self.reference_file = file;
+    }
+
+    /// The list in `file`; an empty one, and the reason on screen, if it cannot be read.
+    fn load_list(&mut self, file: Option<&std::path::Path>) -> PathList {
+        file.map_or_else(|| Ok(PathList::default()), PathList::load).unwrap_or_else(|e| {
+            self.error = Some(format!("{e:#}"));
+            PathList::default()
+        })
+    }
+
+    /// Changes the ignored paths on disk. Returns whether the change was saved.
+    fn change_ignored(&mut self, change: impl FnOnce(&mut PathList) -> anyhow::Result<()>) -> bool {
+        match change_list(self.ignore_file.as_deref(), change) {
             Ok(list) => {
                 self.ignored = list;
                 true
@@ -463,6 +476,41 @@ impl DeoxApp {
                 false
             }
         }
+    }
+
+    /// Remembers `folder` as one that holds originals, and has the duplicates follow.
+    fn add_reference(&mut self, folder: &std::path::Path) {
+        match change_list(self.reference_file.as_deref(), |list| list.add(folder)) {
+            Ok(references) => {
+                self.change_kept(|findings| keep_references(findings, &references));
+                self.references = references;
+            }
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+    }
+
+    /// Applies a new choice of the copies to keep. A selected copy that is kept now hands its
+    /// selection to the copy that takes its place among the spare ones.
+    fn change_kept(&mut self, change: impl FnOnce(&mut Vec<Finding>) -> Vec<(PathBuf, PathBuf)>) {
+        let Some(results) = &self.results else { return };
+        let spares = self.selected.iter().filter_map(|i| results.report.findings.get(*i)).filter(|f| f.kept.is_some());
+        let selected: HashSet<PathBuf> = spares.map(|f| f.path.clone()).collect();
+        let mut swaps = Vec::new();
+        let ignored = std::mem::take(&mut self.ignored);
+        self.update_results(&HashSet::new(), |findings| {
+            swaps = change(findings);
+            // A copy that was kept until now may be one the user asked to leave alone.
+            ignored.filter(findings);
+        });
+        self.ignored = ignored;
+        let heirs: HashSet<PathBuf> =
+            swaps.into_iter().filter(|(kept, _)| selected.contains(kept)).map(|(_, spare)| spare).collect();
+        if let Some(results) = &self.results {
+            let findings = results.report.findings.iter().enumerate();
+            self.selected.extend(findings.filter(|(_, f)| f.kept.is_some() && heirs.contains(&f.path)).map(|(i, _)| i));
+        }
+        // The files are the same, so the tree keeps its place and only reads the flags again.
+        self.directory.flags_changed();
     }
 
     fn begin_delete(&mut self, findings: Vec<Finding>, dry_run: bool) {
@@ -1090,6 +1138,11 @@ impl DeoxApp {
                 if ui.button("Rules").on_hover_text("Choose which cleanup rules to use.").clicked() {
                     self.open_rules();
                 }
+                let references = self.references.paths().len();
+                let label = if references == 0 { "Reference folders".into() } else { format!("Reference folders ({references})") };
+                if ui.button(label).on_hover_text("Folders whose copies are always the ones kept.").clicked() {
+                    self.show_references = true;
+                }
                 let ignored = self.ignored.paths().len();
                 if ignored > 0 && ui.button(format!("Ignored paths ({ignored})")).clicked() {
                     self.show_ignored = true;
@@ -1153,6 +1206,21 @@ impl DeoxApp {
                             if total_selectable > 0 {
                                 share_bar(ui, *total, removable_size.max(1));
                             }
+                            if *category == Category::Duplicate {
+                                ui.menu_button("Keep…", |ui| {
+                                    ui.label(RichText::new("In every group, keep").weak());
+                                    for (keep, name) in [
+                                        (Keep::Oldest, "The oldest copy"),
+                                        (Keep::Newest, "The newest copy"),
+                                        (Keep::ShortestPath, "The shortest path"),
+                                    ] {
+                                        if ui.button(name).clicked() {
+                                            action = Some(Action::KeepBy(keep));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            }
                         });
                     }
                     Row::Kept { first, copies } => {
@@ -1206,12 +1274,14 @@ impl DeoxApp {
                                 locate = Some(kept.path.clone());
                                 ui.close();
                             }
-                            if let Some(chosen) = actions::location_buttons(ui, &kept.path) {
+                            let chosen = actions::location_buttons(ui, &kept.path);
+                            if let Some(chosen) = actions::reference_button(ui, &kept.path).or(chosen) {
                                 action = Some(chosen);
                                 ui.close();
                             }
                         });
                         let mut hover = format!("{}\nThis copy stays. The files under it are identical to it.", kept.path.display());
+                        hover.push_str("\nRight-click one of them to keep it instead.");
                         if at_risk {
                             hover.push_str("\nIt is also selected for removal, so these copies will be skipped.");
                         }
@@ -1284,9 +1354,17 @@ impl DeoxApp {
                                     locate = Some(finding.path.clone());
                                     ui.close();
                                 }
-                                let chosen = actions::location_buttons(ui, &finding.path);
-                                if let Some(chosen) = actions::ignore_button(ui, &finding.path).or(chosen) {
-                                    action = Some(chosen);
+                                let mut chosen = actions::location_buttons(ui, &finding.path);
+                                chosen = actions::ignore_button(ui, &finding.path).or(chosen);
+                                if finding.kept.is_some() {
+                                    ui.separator();
+                                    if ui.button("Keep this copy instead").clicked() {
+                                        chosen = Some(Action::KeepThis(finding.path.clone()));
+                                    }
+                                    chosen = actions::reference_button(ui, &finding.path).or(chosen);
+                                }
+                                if chosen.is_some() {
+                                    action = chosen;
                                     ui.close();
                                 }
                             });
@@ -1448,6 +1526,9 @@ impl DeoxApp {
             }
             Action::CopyPath(path) => self.ctx.copy_text(path.display().to_string()),
             Action::Ignore(path) => self.ignore(&path),
+            Action::KeepThis(path) => self.change_kept(|findings| keep_this(findings, &path)),
+            Action::KeepBy(keep) => self.change_kept(|findings| keep_by(findings, keep)),
+            Action::AddReference(folder) => self.add_reference(&folder),
             Action::ShowInCleanup(path) => {
                 self.filter = path;
                 self.tab = Tab::Cleanup;
@@ -1477,6 +1558,9 @@ impl DeoxApp {
         self.uninstall_dialog(ctx, escape);
         if self.show_ignored {
             self.ignored_dialog(ctx, escape);
+        }
+        if self.show_references {
+            self.references_dialog(ctx, escape);
         }
         let choice = self.rules_dialog.as_ref().and_then(|dialog| dialog.show(ctx));
         match choice {
@@ -1532,39 +1616,53 @@ impl DeoxApp {
     }
 
     fn ignored_dialog(&mut self, ctx: &egui::Context, escape: bool) {
-        let mut forget = None;
-        let mut close = false;
-        egui::Window::new("Ignored paths").collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.set_width(dialog_width(ctx, 640.0));
-            ui.label("Nothing at or below these paths is suggested, and neither is a folder that holds one.");
-            ui.label(RichText::new("Scan again to see suggestions for a path you stop ignoring.").weak());
-            ui.add_space(6.0);
-            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                for path in self.ignored.paths() {
-                    ui.horizontal(|ui| {
-                        // The button comes first so that a long path cannot push it out of the window.
-                        if ui.button("Stop ignoring").clicked() {
-                            forget = Some(path.clone());
-                        }
-                        let text = path.display().to_string();
-                        ui.add(egui::Label::new(&text).truncate()).on_hover_text(text);
-                    });
-                }
-                if self.ignored.paths().is_empty() {
-                    ui.label("No path is ignored.");
-                }
-            });
-            ui.add_space(6.0);
-            close = ui.button("Close").clicked();
-        });
-        if let Some(path) = forget {
-            self.change_ignored(|list| {
-                list.remove(&path);
-                Ok(())
-            });
+        let window = ListWindow {
+            title: "Ignored paths",
+            about: "Nothing at or below these paths is suggested, and neither is a folder that holds one.",
+            undo: "Scan again to see suggestions for a path you stop ignoring.",
+            remove: "Stop ignoring",
+            empty: "No path is ignored.",
+            add: None,
+        };
+        match window.show(ctx, self.ignored.paths(), escape) {
+            Some(ListChoice::Remove(path)) => {
+                self.change_ignored(|list| {
+                    list.remove(&path);
+                    Ok(())
+                });
+            }
+            Some(ListChoice::Close) => self.show_ignored = false,
+            Some(ListChoice::Add) | None => {}
         }
-        if close || escape {
-            self.show_ignored = false;
+    }
+
+    fn references_dialog(&mut self, ctx: &egui::Context, escape: bool) {
+        let window = ListWindow {
+            title: "Reference folders",
+            about: "Nothing in these folders is suggested, and among duplicates their copy is the one kept.",
+            undo: "Scan again after removing a folder.",
+            remove: "Remove",
+            empty: "No reference folder yet.",
+            add: Some("Add folder…"),
+        };
+        match window.show(ctx, self.references.paths(), escape) {
+            Some(ListChoice::Add) => {
+                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                    self.add_reference(&folder);
+                }
+            }
+            Some(ListChoice::Remove(path)) => {
+                let changed = change_list(self.reference_file.as_deref(), |list| {
+                    list.remove(&path);
+                    Ok(())
+                });
+                match changed {
+                    Ok(list) => self.references = list,
+                    Err(e) => self.error = Some(format!("{e:#}")),
+                }
+            }
+            Some(ListChoice::Close) => self.show_references = false,
+            None => {}
         }
     }
 
@@ -1739,6 +1837,76 @@ impl DeoxApp {
         }
     }
 
+}
+
+/// The window for one of the user's lists of paths: each entry can be taken back.
+struct ListWindow {
+    title: &'static str,
+    /// What the list does, and when a change to it shows.
+    about: &'static str,
+    undo: &'static str,
+    /// The button beside each entry.
+    remove: &'static str,
+    empty: &'static str,
+    /// The button that adds an entry, for a list that can be added to here.
+    add: Option<&'static str>,
+}
+
+/// What the user did in a [`ListWindow`].
+enum ListChoice {
+    Add,
+    Remove(PathBuf),
+    Close,
+}
+
+impl ListWindow {
+    fn show(&self, ctx: &egui::Context, paths: &[PathBuf], escape: bool) -> Option<ListChoice> {
+        let mut choice = None;
+        egui::Window::new(self.title).collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_width(dialog_width(ctx, 640.0));
+            ui.label(self.about);
+            ui.label(RichText::new(self.undo).weak());
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for path in paths {
+                    ui.horizontal(|ui| {
+                        // The button comes first so that a long path cannot push it out of the window.
+                        if ui.button(self.remove).clicked() {
+                            choice = Some(ListChoice::Remove(path.clone()));
+                        }
+                        let text = path.display().to_string();
+                        ui.add(egui::Label::new(&text).truncate()).on_hover_text(text);
+                    });
+                }
+                if paths.is_empty() {
+                    ui.label(self.empty);
+                }
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if self.add.is_some_and(|add| ui.button(add).clicked()) {
+                    choice = Some(ListChoice::Add);
+                }
+                if ui.button("Close").clicked() {
+                    choice = Some(ListChoice::Close);
+                }
+            });
+        });
+        choice.or(escape.then_some(ListChoice::Close))
+    }
+}
+
+/// Applies `change` to the list in `file`. The file is read again first, so a list that cannot
+/// be read is never overwritten.
+fn change_list(
+    file: Option<&std::path::Path>,
+    change: impl FnOnce(&mut PathList) -> anyhow::Result<()>,
+) -> anyhow::Result<PathList> {
+    let file = file.context("Deox can't find a folder to keep this list in.")?;
+    let mut list = PathList::load(file)?;
+    change(&mut list)?;
+    list.save(file)?;
+    Ok(list)
 }
 
 /// A window with a message and a button that closes it; returns whether it was closed.

@@ -1,4 +1,4 @@
-use deox_core::ignore::Ignored;
+use deox_core::path_list::PathList;
 use deox_core::report::{Category, Confidence, Finding};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,8 +17,8 @@ fn finding(path: &str) -> Finding {
     }
 }
 
-fn list(paths: &[&str]) -> Ignored {
-    let mut ignored = Ignored::default();
+fn list(paths: &[&str]) -> PathList {
+    let mut ignored = PathList::default();
     for path in paths {
         ignored.add(Path::new(path)).unwrap();
     }
@@ -54,32 +54,32 @@ fn the_list_survives_saving_and_loading() {
     let dir = tempfile::tempdir().unwrap();
     // The folder for the file may not exist yet.
     let file = dir.path().join("data").join("ignored.txt");
-    assert!(Ignored::load(&file).unwrap().paths().is_empty());
+    assert!(PathList::load(&file).unwrap().paths().is_empty());
     let mut ignored = list(&[r"C:\Work\keep", r"D:\Slike i snimci\ćirilica-日本", r"c:\work\KEEP"]);
     assert_eq!(ignored.paths().len(), 2, "the same path in other letters is listed once");
 
     ignored.save(&file).unwrap();
-    assert_eq!(Ignored::load(&file).unwrap().paths(), ignored.paths());
+    assert_eq!(PathList::load(&file).unwrap().paths(), ignored.paths());
 
     ignored.remove(Path::new(r"C:\Work\keep"));
     ignored.save(&file).unwrap();
-    assert_eq!(Ignored::load(&file).unwrap().paths(), [PathBuf::from(r"D:\Slike i snimci\ćirilica-日本")]);
+    assert_eq!(PathList::load(&file).unwrap().paths(), [PathBuf::from(r"D:\Slike i snimci\ćirilica-日本")]);
 }
 
 #[test]
 fn a_list_that_cannot_be_read_is_an_error_not_an_empty_list() {
     let dir = tempfile::tempdir().unwrap();
     // A folder where the file should be.
-    assert!(Ignored::load(dir.path()).is_err());
+    assert!(PathList::load(dir.path()).is_err());
     let damaged = dir.path().join("ignored.txt");
     fs::write(&damaged, [0xFF, 0xFE, 0xFD]).unwrap();
 
-    let message = format!("{:#}", Ignored::load(&damaged).err().expect("should fail"));
+    let message = format!("{:#}", PathList::load(&damaged).err().expect("should fail"));
 
     assert!(message.contains("ignored.txt"), "{message}");
 }
 
 #[test]
 fn an_empty_path_cannot_be_ignored() {
-    assert!(Ignored::default().add(Path::new("")).is_err());
+    assert!(PathList::default().add(Path::new("")).is_err());
 }

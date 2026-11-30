@@ -1,9 +1,11 @@
+use crate::path_list::PathList;
 use crate::protect::{is_system_dir, ScanGuard};
 use crate::report::{Category, Confidence, Finding, KeptCopy};
 use crate::scan::{is_dot_name, Cancel, FileEntry, Index, ScanError};
 use blake3::{Hash, Hasher};
 use rayon::prelude::*;
 use same_file::Handle;
+use std::cmp::Ordering as CmpOrdering;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read};
@@ -115,23 +117,133 @@ impl<'a> Stage<'a> {
 impl DupeGroup {
     /// Every copy except the kept one that may be deleted. Protected paths are left out.
     pub fn findings(&self) -> Vec<Finding> {
-        let kept = &self.files[0];
+        let first = &self.files[0];
+        let kept = KeptCopy { path: first.path.clone(), modified: first.modified, protected: first.protected };
         self.files[1..]
             .iter()
             .filter(|f| !f.protected)
-            .map(|f| Finding {
-                path: f.path.clone(),
-                size: self.size,
-                modified: f.modified,
-                category: Category::Duplicate,
-                confidence: Confidence::Review,
-                rule: "Duplicate files".to_string(),
-                reason: format!("Identical content to {}", kept.path.display()),
-                uninstall: None,
-                kept: Some(KeptCopy { path: kept.path.clone(), modified: kept.modified }),
-            })
+            .map(|f| spare_copy(self.size, f.path.clone(), f.modified, &kept))
             .collect()
     }
+}
+
+/// The suggestion to remove a copy while `kept` stays.
+fn spare_copy(size: u64, path: PathBuf, modified: Option<SystemTime>, kept: &KeptCopy) -> Finding {
+    Finding {
+        path,
+        size,
+        modified,
+        category: Category::Duplicate,
+        confidence: Confidence::Review,
+        rule: "Duplicate files".to_string(),
+        reason: format!("Identical content to {}", kept.path.display()),
+        uninstall: None,
+        kept: Some(kept.clone()),
+    }
+}
+
+/// A choice of the copy to keep, made for every group at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keep {
+    Oldest,
+    Newest,
+    ShortestPath,
+}
+
+impl Keep {
+    /// `Less` when the first copy suits this choice better than the second.
+    fn compare(self, a: (&Path, Option<SystemTime>), b: (&Path, Option<SystemTime>)) -> CmpOrdering {
+        match self {
+            Keep::Oldest => a.1.cmp(&b.1),
+            Keep::Newest => b.1.cmp(&a.1),
+            Keep::ShortestPath => a.0.as_os_str().len().cmp(&b.0.as_os_str().len()),
+        }
+    }
+}
+
+/// Keeps the spare copy at `path` instead of the one its group keeps now. Like the other choices
+/// of what to keep, it returns each pair that changed places: the copy kept now and the one that
+/// is spare now.
+pub fn keep_this(findings: &mut Vec<Finding>, path: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let chosen = findings
+        .iter()
+        .filter(|f| f.path == path)
+        .find_map(|f| Some((f.kept.as_ref()?.path.clone(), f.path.clone())));
+    switch_kept(findings, &chosen.into_iter().collect())
+}
+
+/// In every group, keeps the copy that suits `keep` best. A protected copy stays the kept one, and
+/// so does the present one among equals.
+pub fn keep_by(findings: &mut Vec<Finding>, keep: Keep) -> Vec<(PathBuf, PathBuf)> {
+    // By the path a group keeps now, the spare copy that beats it and every other.
+    let mut better: HashMap<&Path, &Finding> = HashMap::new();
+    for finding in findings.iter() {
+        let Some(kept) = finding.kept.as_ref().filter(|kept| !kept.protected) else { continue };
+        let best = better.get(kept.path.as_path()).map_or((kept.path.as_path(), kept.modified), |f| (&f.path, f.modified));
+        if keep.compare((&finding.path, finding.modified), best).is_lt() {
+            better.insert(&kept.path, finding);
+        }
+    }
+    let chosen = better.into_iter().map(|(kept, f)| (kept.to_path_buf(), f.path.clone())).collect();
+    switch_kept(findings, &chosen)
+}
+
+/// Treats the folders in `references` as holding the originals: a group with a copy there keeps
+/// one of those, and nothing there is suggested, as a duplicate or as anything else.
+pub fn keep_references(findings: &mut Vec<Finding>, references: &PathList) -> Vec<(PathBuf, PathBuf)> {
+    if references.paths().is_empty() {
+        return Vec::new();
+    }
+    let covered = references.covering();
+    let mut chosen = HashMap::new();
+    for finding in findings.iter() {
+        let Some(kept) = &finding.kept else { continue };
+        if !covered(&kept.path) && covered(&finding.path) {
+            chosen.entry(kept.path.clone()).or_insert_with(|| finding.path.clone());
+        }
+    }
+    let swaps = switch_kept(findings, &chosen);
+    // A copy kept in a reference folder stays the kept one, whatever is chosen later.
+    for kept in findings.iter_mut().filter_map(|f| f.kept.as_mut()) {
+        kept.protected |= covered(&kept.path);
+    }
+    references.filter(findings);
+    swaps
+}
+
+/// `chosen` names, by the path a group keeps now, the spare copy to keep instead. The copy kept
+/// so far takes that one's place among the spare copies, unless it is protected.
+fn switch_kept(findings: &mut Vec<Finding>, chosen: &HashMap<PathBuf, PathBuf>) -> Vec<(PathBuf, PathBuf)> {
+    // What each of those groups keeps from now on.
+    let new: HashMap<PathBuf, KeptCopy> = findings
+        .iter()
+        .filter_map(|f| {
+            let old = &f.kept.as_ref()?.path;
+            (chosen.get(old)? == &f.path)
+                .then(|| (old.clone(), KeptCopy { path: f.path.clone(), modified: f.modified, protected: false }))
+        })
+        .collect();
+    let mut swaps = Vec::new();
+    findings.retain_mut(|finding| {
+        let Some(old) = finding.kept.clone() else { return true };
+        let Some(kept) = new.get(&old.path) else { return true };
+        let promoted = finding.path == kept.path;
+        if promoted && old.protected {
+            return false;
+        }
+        let (path, modified) = if promoted {
+            swaps.push((kept.path.clone(), old.path.clone()));
+            (old.path, old.modified)
+        } else {
+            (finding.path.clone(), finding.modified)
+        };
+        *finding = spare_copy(finding.size, path, modified, kept);
+        true
+    });
+    // As in `add_duplicates`, a spare copy is listed only as a duplicate.
+    let spare: HashSet<&Path> = swaps.iter().map(|(_, spare)| spare.as_path()).collect();
+    findings.retain(|f| f.category != Category::OldLarge || !spare.contains(f.path.as_path()));
+    swaps
 }
 
 /// Orders a group so the copy to keep comes first: a protected copy (it can never be

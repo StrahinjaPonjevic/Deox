@@ -222,7 +222,7 @@ fn a_spare_copy_stays_when_the_kept_one_is_at_risk() {
     let modified = fs::metadata(&kept).unwrap().modified().ok();
     let copy = Finding {
         category: Category::Duplicate,
-        kept: Some(KeptCopy { path: kept.clone(), modified }),
+        kept: Some(KeptCopy { path: kept.clone(), modified, protected: false }),
         ..finding(&spare)
     };
     let alone = std::slice::from_ref(&copy);

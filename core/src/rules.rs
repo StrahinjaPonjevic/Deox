@@ -367,6 +367,7 @@ fn finding(rule: &Rule, path: PathBuf, size: u64, modified: Option<SystemTime>) 
         rule: rule.name.clone(),
         reason: rule.reason.clone(),
         uninstall: None,
+        kept: None,
     }
 }
 

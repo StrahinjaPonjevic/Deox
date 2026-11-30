@@ -21,6 +21,7 @@ fn finding(path: &Path, size: u64, confidence: Confidence) -> Finding {
         rule: "test".into(),
         reason: "test".into(),
         uninstall: None,
+        kept: None,
     }
 }
 

@@ -25,7 +25,8 @@ use history_dialog::{HistoryChoice, HistoryDialog};
 use map::{Coloring, LiveMap, MapState, Pick};
 use rules_dialog::{Choice, RulesDialog};
 use tree::{Entry, TreeState};
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -81,6 +82,8 @@ enum Phase {
 
 enum Row {
     Header { category: Category, total: u64, count: usize },
+    /// The copy that stays, above the spare copies of it, of which `first` is one.
+    Kept { first: usize, copies: usize },
     Item(usize),
 }
 
@@ -500,7 +503,12 @@ impl DeoxApp {
                 total: shown.iter().map(|i| results.report.findings[*i].size).sum(),
                 count: shown.len(),
             });
-            if !self.collapsed.contains(category) {
+            if self.collapsed.contains(category) {
+                continue;
+            }
+            if *category == Category::Duplicate {
+                self.rows.extend(duplicate_rows(&results.report.findings, shown));
+            } else {
                 self.rows.extend(shown.into_iter().map(Row::Item));
             }
         }
@@ -622,7 +630,10 @@ impl DeoxApp {
     /// Removes findings that are gone from disk and keeps the rest selected as before.
     fn drop_findings(&mut self, gone: &HashSet<PathBuf>) {
         // What was inside a moved folder is gone with it.
-        self.update_results(gone, |findings| findings.retain(|f| !f.path.ancestors().any(|a| gone.contains(a))));
+        let went = |path: &std::path::Path| path.ancestors().any(|a| gone.contains(a));
+        // A spare copy whose kept copy went is no longer known to have another one.
+        let orphaned = |f: &Finding| f.kept.as_ref().is_some_and(|kept| went(&kept.path));
+        self.update_results(gone, |findings| findings.retain(|f| !went(&f.path) && !orphaned(f)));
         self.directory.tree_rebuilt();
     }
 
@@ -1100,7 +1111,9 @@ impl DeoxApp {
         let mut toggled = None;
         let mut category_select: Option<(Category, bool)> = None;
         let mut uninstall = None;
-        let mut locate: Option<usize> = None;
+        let mut locate: Option<PathBuf> = None;
+        // The paths of the selected items, gathered when a kept copy is on screen.
+        let mut going: Option<HashSet<&std::path::Path>> = None;
         let mut action = None;
         let mut clicked_row: Option<usize> = None;
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
@@ -1142,13 +1155,77 @@ impl DeoxApp {
                             }
                         });
                     }
+                    Row::Kept { first, copies } => {
+                        let finding = &results.report.findings[*first];
+                        let Some(kept) = &finding.kept else { continue };
+                        let (name, parent) = name_and_folder(&kept.path);
+                        let going = going.get_or_insert_with(|| {
+                            self.selected.iter().filter_map(|i| results.report.findings.get(*i)).map(|f| f.path.as_path()).collect()
+                        });
+                        let at_risk = kept.path.ancestors().any(|path| going.contains(path));
+                        let can_locate = results.tree().is_some();
+                        let row_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), row_height));
+                        let row = ui.interact(row_rect, ui.auto_id_with(("row", pos)), egui::Sense::click());
+                        ui.horizontal(|ui| {
+                            ui.add_space(ITEM_INDENT);
+                            // No checkbox, as this copy is not on offer: the word takes its column as well.
+                            let width = CHECK_W + ui.spacing().item_spacing.x + TAG_W;
+                            cell(ui, width, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.label(RichText::new("Kept").strong().color(ui.visuals().selection.stroke.color));
+                            });
+                            cell(ui, SIZE_W, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(human(finding.size)).monospace());
+                            });
+                            let note = if at_risk {
+                                let color = confidence_tag(Confidence::Review, dark).1;
+                                RichText::new("Also selected, so its copies will be skipped").color(color)
+                            } else if *copies == 1 {
+                                RichText::new("1 spare copy")
+                            } else {
+                                RichText::new(format!("{copies} spare copies"))
+                            };
+                            // Measured first, so that a long name is cut short instead of pushing the note away.
+                            let extend = Some(egui::TextWrapMode::Extend);
+                            let note = egui::WidgetText::from(note).into_galley(ui, extend, f32::INFINITY, egui::TextStyle::Body);
+                            let room = ui.available_width() - note.size().x - ui.spacing().item_spacing.x;
+                            ui.scope(|ui| {
+                                ui.set_max_width(room.max(0.0));
+                                ui.add(egui::Label::new(RichText::new(name).strong()).truncate().selectable(false));
+                            });
+                            ui.add(egui::Label::new(note).selectable(false));
+                            ui.add(egui::Label::new(RichText::new(parent).weak()).truncate().selectable(false));
+                        });
+                        if row.clicked() || row.secondary_clicked() {
+                            clicked_row = Some(pos);
+                        }
+                        if can_locate && row.double_clicked() {
+                            locate = Some(kept.path.clone());
+                        }
+                        row.context_menu(|ui| {
+                            if can_locate && ui.button("Show in Disk Explorer").clicked() {
+                                locate = Some(kept.path.clone());
+                                ui.close();
+                            }
+                            if let Some(chosen) = actions::location_buttons(ui, &kept.path) {
+                                action = Some(chosen);
+                                ui.close();
+                            }
+                        });
+                        let mut hover = format!("{}\nThis copy stays. The files under it are identical to it.", kept.path.display());
+                        if at_risk {
+                            hover.push_str("\nIt is also selected for removal, so these copies will be skipped.");
+                        }
+                        if can_locate {
+                            hover.push_str("\nDouble-click to show in Disk Explorer.");
+                        }
+                        row.on_hover_text(hover);
+                    }
                     Row::Item(i) => {
                         let finding = &results.report.findings[*i];
                         let (name, parent) = if finding.path.as_os_str().is_empty() {
                             (finding.rule.clone(), String::new())
                         } else {
-                            let name = finding.path.file_name().map_or_else(|| finding.path.display().to_string(), |n| n.to_string_lossy().into_owned());
-                            (name, finding.path.parent().map(|p| p.display().to_string()).unwrap_or_default())
+                            name_and_folder(&finding.path)
                         };
                         let full_path = finding.path.display().to_string();
                         let can_locate = results.tree().is_some() && !full_path.is_empty();
@@ -1157,7 +1234,8 @@ impl DeoxApp {
                         let row_rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), row_height));
                         let row = ui.interact(row_rect, ui.auto_id_with(("row", pos)), egui::Sense::click());
                         ui.horizontal(|ui| {
-                            ui.add_space(ITEM_INDENT);
+                            // Spare copies sit one step further in than the copy they duplicate.
+                            ui.add_space(if finding.kept.is_some() { 2.0 * ITEM_INDENT } else { ITEM_INDENT });
                             cell(ui, CHECK_W, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 if finding.confidence != Confidence::Info {
                                     let mut on = self.selected.contains(i);
@@ -1197,13 +1275,13 @@ impl DeoxApp {
                             clicked_row = Some(pos);
                         }
                         if can_locate && row.double_clicked() {
-                            locate = Some(*i);
+                            locate = Some(finding.path.clone());
                         }
                         // Installed programs have no path to act on.
                         if !full_path.is_empty() {
                             row.context_menu(|ui| {
                                 if can_locate && ui.button("Show in Disk Explorer").clicked() {
-                                    locate = Some(*i);
+                                    locate = Some(finding.path.clone());
                                     ui.close();
                                 }
                                 let chosen = actions::location_buttons(ui, &finding.path);
@@ -1267,8 +1345,8 @@ impl DeoxApp {
         if clicked_row.is_some() {
             self.cursor_row = clicked_row;
         }
-        if let Some(finding) = locate {
-            self.show_on_map(finding);
+        if let Some(path) = locate {
+            self.show_on_map(&path);
         }
         if let Some(action) = action {
             self.apply_action(action);
@@ -1342,17 +1420,16 @@ impl DeoxApp {
         }
     }
 
-    /// Opens the folder that holds a finding in the map and points out the rectangle it is: its own folder,
+    /// Opens the folder that holds `path` in the map and points out the rectangle it is: its own folder,
     /// its file, or the small files of the folder when it is not listed one by one.
-    fn show_on_map(&mut self, finding: usize) {
-        let Some(results) = &self.results else { return };
-        let (Some(tree), Some(f)) = (results.tree(), results.report.findings.get(finding)) else { return };
-        let (found, exact) = tree.locate(&f.path);
+    fn show_on_map(&mut self, path: &std::path::Path) {
+        let Some(tree) = self.results.as_ref().and_then(Results::tree) else { return };
+        let (found, exact) = tree.locate(path);
         let (folder, pick) = if exact {
             let own = found != FolderTree::ROOT;
             (if own { tree.node(found).parent.unwrap_or(found) } else { found }, own.then_some(Pick::Folder(found)))
         } else {
-            let listed = f.path.file_name().and_then(|name| tree.file_index(found, name));
+            let listed = path.file_name().and_then(|name| tree.file_index(found, name));
             (found, Some(listed.map_or(Pick::Rest(found), |index| Pick::File { folder: found, index })))
         };
         let now = self.ctx.input(|i| i.time);
@@ -1702,6 +1779,7 @@ fn describe(outcome: &Outcome) -> String {
         Outcome::NotDeletable => "Can't be removed".into(),
         Outcome::Missing => "Already gone".into(),
         Outcome::Changed => "Changed since the scan".into(),
+        Outcome::KeptCopy => "The copy to keep is gone, changed or also selected".into(),
         Outcome::Failed(_) => "Windows refused to move them (hover for the technical detail)".into(),
         // A move never ends this way.
         Outcome::Emptied => "ok".into(),
@@ -1733,6 +1811,33 @@ fn covers_windows(root: &std::path::Path) -> bool {
     let root = root.as_os_str().to_ascii_lowercase();
     std::env::var_os("SystemRoot")
         .is_some_and(|windows| std::path::Path::new(&windows.to_ascii_lowercase()).starts_with(root))
+}
+
+/// The spare copies at `shown`, set out under the copy each of them duplicates; the groups that
+/// would free the most come first.
+fn duplicate_rows(findings: &[Finding], shown: Vec<usize>) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut groups: HashMap<&std::path::Path, Vec<usize>> = HashMap::new();
+    for i in shown {
+        match &findings[i].kept {
+            Some(kept) => groups.entry(&kept.path).or_default().push(i),
+            None => rows.push(Row::Item(i)),
+        }
+    }
+    let mut groups: Vec<_> = groups.into_iter().collect();
+    groups.sort_by_cached_key(|(kept, copies)| (Reverse(copies.iter().map(|i| findings[*i].size).sum::<u64>()), *kept));
+    for (_, mut copies) in groups {
+        copies.sort_by_key(|i| &findings[*i].path);
+        rows.push(Row::Kept { first: copies[0], copies: copies.len() });
+        rows.extend(copies.into_iter().map(Row::Item));
+    }
+    rows
+}
+
+/// The last part of a path, and the folder it is in.
+fn name_and_folder(path: &std::path::Path) -> (String, String) {
+    let name = path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
+    (name, path.parent().map(|folder| folder.display().to_string()).unwrap_or_default())
 }
 
 /// Indices of findings that pass the current filter and can be selected for removal (optionally within one category).

@@ -129,6 +129,7 @@ fn active_process_recent_change_small_reserved_and_covered_folders_are_skipped()
         rule: "Test".into(),
         reason: "test".into(),
         uninstall: None,
+        kept: None,
     };
     let idx = index(Path::new(r"C:\"), vec![
         file(local.join(r"PortableTool\data.bin"), MIN_ORPHAN_SIZE, 200),

@@ -160,6 +160,7 @@ pub fn find_orphaned_appdata_in(
                 "No matching installed program or running process found; nothing inside changed in {days} days. Check before removing — it may hold saves or settings, and portable apps may still use it."
             ),
             uninstall: None,
+            kept: None,
         });
     }
     findings

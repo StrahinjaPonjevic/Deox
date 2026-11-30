@@ -1,5 +1,5 @@
 use crate::protect::{is_system_dir, ScanGuard};
-use crate::report::{Category, Confidence, Finding};
+use crate::report::{Category, Confidence, Finding, KeptCopy};
 use crate::scan::{is_dot_name, Cancel, FileEntry, Index, ScanError};
 use blake3::{Hash, Hasher};
 use rayon::prelude::*;
@@ -115,7 +115,7 @@ impl<'a> Stage<'a> {
 impl DupeGroup {
     /// Every copy except the kept one that may be deleted. Protected paths are left out.
     pub fn findings(&self) -> Vec<Finding> {
-        let kept = &self.files[0].path;
+        let kept = &self.files[0];
         self.files[1..]
             .iter()
             .filter(|f| !f.protected)
@@ -126,8 +126,9 @@ impl DupeGroup {
                 category: Category::Duplicate,
                 confidence: Confidence::Review,
                 rule: "Duplicate files".to_string(),
-                reason: format!("Identical content to {}", kept.display()),
+                reason: format!("Identical content to {}", kept.path.display()),
                 uninstall: None,
+                kept: Some(KeptCopy { path: kept.path.clone(), modified: kept.modified }),
             })
             .collect()
     }

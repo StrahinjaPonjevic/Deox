@@ -1,5 +1,5 @@
 use deox_core::delete::{delete, delete_with_progress, launch_uninstaller, read_log, Outcome};
-use deox_core::report::{add_duplicates, Category, Confidence, Finding, Report};
+use deox_core::report::{add_duplicates, Category, Confidence, Finding, KeptCopy, Report};
 use deox_core::rules::Rules;
 use deox_core::scan::{scan, Cancel};
 use std::fs;
@@ -24,6 +24,7 @@ fn finding(path: &Path) -> Finding {
         rule: "test".into(),
         reason: "test".into(),
         uninstall: None,
+        kept: None,
     }
 }
 
@@ -210,6 +211,39 @@ fn dry_run_changes_nothing() {
     assert!(!log.exists());
 }
 
+/// A spare copy may go only while the copy it duplicates is there as scanned and stays.
+#[test]
+fn a_spare_copy_stays_when_the_kept_one_is_at_risk() {
+    let dir = tempfile::tempdir().unwrap();
+    let (kept, spare) = (dir.path().join("folder/kept.bin"), dir.path().join("spare.bin"));
+    write(&kept, b"same");
+    write(&spare, b"same");
+    let log = dir.path().join("actions.log");
+    let modified = fs::metadata(&kept).unwrap().modified().ok();
+    let copy = Finding {
+        category: Category::Duplicate,
+        kept: Some(KeptCopy { path: kept.clone(), modified }),
+        ..finding(&spare)
+    };
+    let alone = std::slice::from_ref(&copy);
+
+    assert_eq!(run(alone, true, &log), [Outcome::WouldDelete]);
+
+    let listed_too = [finding(&kept), copy.clone()];
+    assert_eq!(run(&listed_too, true, &log), [Outcome::WouldDelete, Outcome::KeptCopy]);
+
+    let folder = Finding { path: dir.path().join("folder"), size: 4, ..finding(&kept) };
+    assert_eq!(run(&[copy.clone(), folder], true, &log), [Outcome::KeptCopy, Outcome::WouldDelete]);
+
+    write(&kept, b"other content");
+    assert_eq!(run(alone, true, &log), [Outcome::KeptCopy]);
+
+    fs::remove_file(&kept).unwrap();
+    assert_eq!(run(alone, false, &log), [Outcome::KeptCopy]);
+    assert!(spare.exists());
+    assert_eq!(read_log(&log).unwrap().entries[0].outcome, Some(Outcome::KeptCopy));
+}
+
 #[test]
 fn installed_programs_are_never_deleted() {
     let dir = tempfile::tempdir().unwrap();
@@ -393,6 +427,7 @@ fn finding_stub() -> Finding {
         rule: "r".into(),
         reason: "r".into(),
         uninstall: None,
+        kept: None,
     }
 }
 

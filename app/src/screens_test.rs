@@ -3,6 +3,7 @@
 
 use super::*;
 use deox_core::delete::DeleteEntry;
+use deox_core::report::KeptCopy;
 use deox_core::scan::IndexBuilder;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::{wgpu::WgpuTestRenderer, Harness};
@@ -19,6 +20,7 @@ fn finding(path: &Path, size: u64, category: Category, confidence: Confidence) -
         rule: "demo".into(),
         reason: "Demo finding".into(),
         uninstall: None,
+        kept: None,
     }
 }
 
@@ -183,9 +185,123 @@ fn duplicates_start_collapsed_and_come_last() {
     assert!(!h.state().collapsed.contains(&Category::Temp));
     let last = h.state().rows.iter().rev().find_map(|r| match r {
         Row::Header { category, .. } => Some(*category),
-        Row::Item(_) => None,
+        Row::Kept { .. } | Row::Item(_) => None,
     });
     assert_eq!(last, Some(Category::Duplicate));
+}
+
+/// The demo with its duplicates listed and opened: two spare copies of `d0`, a larger one of `d3`,
+/// and one whose kept copy sits in the temporary folder that starts selected.
+fn duplicates_harness(size: egui::Vec2) -> Harness<'static, DeoxApp> {
+    let root = Path::new(r"C:\Demo");
+    let Demo { mut findings, scanned, files } = demo();
+    findings.retain(|f| f.category != Category::Duplicate);
+    for (spare, size, kept) in [
+        (r"Downloads\d1.bin", 300_000, r"Downloads\d0.bin"),
+        (r"Downloads\d2.bin", 300_000, r"Downloads\d0.bin"),
+        (r"Downloads\d4.bin", 870_000, r"Downloads\d3.bin"),
+        (r"Downloads\d5.bin", 100_000, r"Temp\t0.bin"),
+    ] {
+        let kept = Some(KeptCopy { path: root.join(kept), modified: None });
+        findings.push(Finding { kept, ..finding(&root.join(spare), size, Category::Duplicate, Confidence::Review) });
+    }
+    harness(size, move |app| {
+        app.set_results(findings, files, 0, Some(scanned));
+        app.tab = Tab::Cleanup;
+        app.collapsed = [Category::Temp, Category::AppCache, Category::DevArtifact].into();
+        app.rebuild_rows();
+    })
+}
+
+/// The duplicate rows as the names of their files, the kept ones marked.
+fn duplicate_lines(app: &DeoxApp) -> Vec<String> {
+    let findings = &app.results.as_ref().unwrap().report.findings;
+    let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
+    app.rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Kept { first, copies } => Some(format!("{} kept, {copies}", name(&findings[*first].kept.as_ref()?.path))),
+            Row::Item(i) => Some(name(&findings[*i].path)),
+            Row::Header { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn duplicates_are_listed_under_the_copy_that_stays() {
+    let _gpu = gpu();
+    let mut h = duplicates_harness(NARROW);
+    shot(&mut h, "duplicates");
+
+    let expected = ["d3.bin kept, 1", "d4.bin", "d0.bin kept, 2", "d1.bin", "d2.bin", "t0.bin kept, 1", "d5.bin"];
+    assert_eq!(duplicate_lines(h.state()), expected);
+    assert_eq!(h.query_all_by_label("Kept").count(), 3);
+    assert!(h.query_by_label("2 spare copies").is_some());
+    assert!(h.query_by_label_contains("d1.bin (").is_some(), "a spare copy has a checkbox");
+    assert!(h.query_by_label_contains("d0.bin (").is_none(), "the kept one has none");
+    // The temporary folder is selected, and the kept copy of d5 lies in it.
+    assert_eq!(h.query_all_by_label("Also selected, so its copies will be skipped").count(), 1);
+
+    h.get_by_label("Select all in Duplicate files").click();
+    h.run();
+    let state = h.state();
+    let findings = &state.results.as_ref().unwrap().report.findings;
+    assert_eq!(state.selected.iter().filter(|i| findings[**i].category == Category::Duplicate).count(), 4);
+
+    h.state_mut().filter = "d1.bin".into();
+    h.state_mut().rebuild_rows();
+    assert_eq!(duplicate_lines(h.state()), ["d0.bin kept, 1", "d1.bin"]);
+}
+
+#[test]
+fn a_kept_copy_leads_to_its_place_and_takes_its_group_when_it_is_moved() {
+    let _gpu = gpu();
+    let mut h = duplicates_harness(WIDE);
+    h.run();
+
+    // The folder that holds the kept copy of d5 is moved: nothing is known to duplicate it any more.
+    let temp = HashSet::from([PathBuf::from(r"C:\Demo\Temp")]);
+    h.state_mut().drop_findings(&temp);
+    h.run();
+    assert_eq!(duplicate_lines(h.state()), ["d3.bin kept, 1", "d4.bin", "d0.bin kept, 2", "d1.bin", "d2.bin"]);
+
+    h.get_by_label("d0.bin").click();
+    h.step();
+    h.get_by_label("d0.bin").click();
+    h.run();
+
+    assert!(h.state().tab == Tab::Explorer);
+    assert_eq!(h.state().map.folder, folder_id(h.state(), r"C:\Demo\Downloads"));
+}
+
+#[test]
+fn a_long_kept_name_leaves_room_for_the_warning_beside_it() {
+    let _gpu = gpu();
+    let temp = Path::new(r"C:\Demo\Temp");
+    let name = "quarterly-financial-report-final-version-reviewed-and-approved-copy.bin";
+    let kept = Some(KeptCopy { path: temp.join(name), modified: None });
+    let findings = vec![
+        finding(temp, 2_000_000, Category::Temp, Confidence::Safe),
+        Finding { kept, ..finding(Path::new(r"C:\Demo\spare.bin"), 100_000, Category::Duplicate, Confidence::Review) },
+    ];
+    let Demo { scanned, files, .. } = demo();
+    let mut h = harness(SMALLEST, move |app| {
+        app.set_results(findings, files, 0, Some(scanned));
+        app.tab = Tab::Cleanup;
+        app.collapsed = [Category::Temp].into();
+        app.rebuild_rows();
+    });
+    shot(&mut h, "duplicates_long_name");
+
+    let warning = h.get_by_label("Also selected, so its copies will be skipped").rect();
+    assert!(warning.max.x <= SMALLEST.x, "the warning stays in the window: {warning:?}");
+    assert!(h.get_by_label(name).rect().width() > 100.0, "and part of the name is still shown");
+
+    h.get_by_label(name).hover();
+    for _ in 0..30 {
+        h.step();
+    }
+    assert!(h.query_by_label_contains("It is also selected").is_some(), "the row's description says it too");
 }
 
 #[test]
@@ -365,6 +481,7 @@ fn ctrl_a_selects_only_visible_removable_items() {
         rule: "Cache Cleaner App".into(),
         reason: "Installed program".into(),
         uninstall: Some("ms-settings:appsfeatures".into()),
+        kept: None,
     });
     let mut h = harness(WIDE, move |app| {
         app.set_results(findings, files, 0, Some(scanned));

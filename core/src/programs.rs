@@ -202,6 +202,7 @@ impl BloatwareList {
                     rule: rule.name.clone(),
                     reason: format!("{who}: {}", rule.reason),
                     uninstall: p.uninstall.clone(),
+                    kept: None,
                 })
             })
             .collect()

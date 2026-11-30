@@ -2,12 +2,12 @@
 //! moment of deletion, because the disk may have changed since the scan.
 
 use crate::protect::is_protected;
-use crate::report::{Category, Confidence, Finding};
+use crate::report::{Category, Confidence, Finding, KeptCopy};
 use crate::scan::{scan, Cancel};
 use anyhow::{anyhow, bail, Context, Result};
 use directories::ProjectDirs;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::windows::process::CommandExt;
@@ -27,6 +27,8 @@ pub enum Outcome {
     Missing,
     /// Size, date or type differs from the scan, or the path is now a link.
     Changed,
+    /// A spare copy whose kept copy is gone, differs from the scan or is being removed too.
+    KeptCopy,
     /// The system refused, for example because the file is in use.
     Failed(String),
     /// The whole Recycle Bin was deleted for good; only found in the log.
@@ -42,6 +44,7 @@ impl Outcome {
             Outcome::NotDeletable => "SKIPPED:not-deletable".into(),
             Outcome::Missing => "SKIPPED:missing".into(),
             Outcome::Changed => "SKIPPED:changed".into(),
+            Outcome::KeptCopy => "SKIPPED:kept-copy".into(),
             Outcome::Emptied => "EMPTIED".into(),
             Outcome::Failed(why) => format!("FAILED:{}", why.replace(['\t', '\r', '\n'], " ")),
         }
@@ -55,6 +58,7 @@ impl Outcome {
             "SKIPPED:not-deletable" => Outcome::NotDeletable,
             "SKIPPED:missing" => Outcome::Missing,
             "SKIPPED:changed" => Outcome::Changed,
+            "SKIPPED:kept-copy" => Outcome::KeptCopy,
             "EMPTIED" => Outcome::Emptied,
             _ => Outcome::Failed(label.strip_prefix("FAILED:")?.into()),
         })
@@ -128,13 +132,14 @@ pub fn delete_with_progress(
         Ok(())
     };
 
+    let going: HashSet<&Path> = findings.iter().map(|f| f.path.as_path()).collect();
     let mut cancelled = false;
     for (i, finding) in findings.iter().enumerate() {
         if cancel.is_cancelled() {
             cancelled = true;
             break;
         }
-        match check(finding, dry_run) {
+        match check(finding, &going, dry_run) {
             Err(outcome) => settle(i, outcome, &mut outcomes)?,
             Ok(()) => pending.push(i),
         }
@@ -215,7 +220,8 @@ fn trash_batch(findings: &[Finding], indices: &[usize]) -> Vec<(usize, Outcome)>
 }
 
 /// `Err` carries the final outcome of an item that must not be moved (or, in a dry run, can be).
-fn check(finding: &Finding, dry_run: bool) -> std::result::Result<(), Outcome> {
+/// `going` holds every path this run was asked to remove.
+fn check(finding: &Finding, going: &HashSet<&Path>, dry_run: bool) -> std::result::Result<(), Outcome> {
     if finding.confidence == Confidence::Info || finding.category == Category::Bloatware {
         return Err(Outcome::NotDeletable);
     }
@@ -237,10 +243,21 @@ fn check(finding: &Finding, dry_run: bool) -> std::result::Result<(), Outcome> {
     if !unchanged {
         return Err(Outcome::Changed);
     }
+    if finding.kept.as_ref().is_some_and(|kept| !stays(kept, finding.size, going)) {
+        return Err(Outcome::KeptCopy);
+    }
     if dry_run {
         return Err(Outcome::WouldDelete);
     }
     Ok(())
+}
+
+/// Whether the copy to keep is still the file the scan compared, and is not being removed itself,
+/// alone or with a folder that holds it.
+fn stays(kept: &KeptCopy, size: u64, going: &HashSet<&Path>) -> bool {
+    !kept.path.ancestors().any(|path| going.contains(path))
+        && fs::symlink_metadata(&kept.path)
+            .is_ok_and(|meta| meta.is_file() && meta.len() == size && meta.modified().ok() == kept.modified)
 }
 
 /// Total size of the files below `dir`, read in parallel the way the scan reads them, so links

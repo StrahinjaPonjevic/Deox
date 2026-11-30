@@ -121,6 +121,8 @@ fn at_least_one_copy_always_remains() {
     assert!(findings.iter().all(|f| f.path != group.files[0].path));
     assert!(findings.iter().all(|f| f.category == Category::Duplicate && f.confidence == Confidence::Review));
     assert!(findings.iter().all(|f| f.size == 12 && !f.reason.is_empty()));
+    let kept = &group.files[0];
+    assert!(findings.iter().all(|f| f.kept.as_ref().is_some_and(|k| k.path == kept.path && k.modified == kept.modified)));
 }
 
 #[test]

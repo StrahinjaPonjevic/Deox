@@ -37,6 +37,16 @@ pub struct Finding {
     pub reason: String,
     /// For installed programs: the command or `ms-settings:` link that starts their removal.
     pub uninstall: Option<String>,
+    /// For a spare copy among duplicates: the copy that stays.
+    pub kept: Option<KeptCopy>,
+}
+
+/// The file a spare copy is identical to, as it was when scanned. The copy is removed only while
+/// this one is still there and stays.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptCopy {
+    pub path: PathBuf,
+    pub modified: Option<SystemTime>,
 }
 
 /// Adds the spare copies found by the duplicate search. A file also listed as old and large

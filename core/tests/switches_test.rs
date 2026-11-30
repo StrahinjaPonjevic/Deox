@@ -12,6 +12,7 @@ fn finding(path: &str, rule: &str) -> Finding {
         rule: rule.into(),
         reason: "r".into(),
         uninstall: None,
+        kept: None,
     }
 }
 

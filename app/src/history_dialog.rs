@@ -110,6 +110,9 @@ fn describe(outcome: Option<&Outcome>) -> (&'static str, &str) {
         Some(Outcome::NotDeletable) => ("Skipped: not removable", "Deox never removes this."),
         Some(Outcome::Missing) => ("Skipped: missing", "It was already gone."),
         Some(Outcome::Changed) => ("Skipped: changed", "It changed after the scan, so it was left alone."),
+        Some(Outcome::KeptCopy) => {
+            ("Skipped: kept copy", "The copy to keep was gone, changed or also being removed, so this one stayed.")
+        }
         Some(Outcome::Failed(why)) => ("Failed", why),
         Some(Outcome::Emptied) => ("Emptied", "Deleted for good."),
         None => ("No result", "It was started, but no result was recorded. Look in the Recycle Bin to see how far it got."),

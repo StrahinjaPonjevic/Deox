@@ -52,12 +52,18 @@ pub fn find_duplicates(
 
     let mut by_size: HashMap<u64, Vec<&FileEntry>> = HashMap::new();
     // Copies a tool keeps under dot names (`.git`, editor extensions) are not spare copies, and
-    // neither are the ones Windows and programs keep in their own folders.
+    // neither are the ones Windows and programs keep in their own folders. A file that is only in
+    // cloud storage would be downloaded by reading it.
     let in_dot_folder = index.in_dot_folder();
     let in_system_folder = in_system_folder(index);
     let comparable = |f: &&FileEntry| {
         let folder = f.dir as usize;
-        f.size > 0 && f.size >= min_size && !in_dot_folder[folder] && !in_system_folder[folder] && !is_dot_name(&f.name)
+        f.size > 0
+            && f.size >= min_size
+            && !f.online_only
+            && !in_dot_folder[folder]
+            && !in_system_folder[folder]
+            && !is_dot_name(&f.name)
     };
     for file in index.files.iter().filter(comparable) {
         by_size.entry(file.size).or_default().push(file);

@@ -25,6 +25,9 @@ const ERROR_NO_MORE_FILES: i32 = 18;
 
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+/// Any of these marks a file whose contents have to be fetched before they can be read: offline,
+/// recall on open and recall on data access. Cloud storage such as OneDrive uses them.
+const ELSEWHERE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 /// Set in the tag of reparse points that stand for another path: symlinks and junctions.
 /// Others, such as cloud or compressed files, are ordinary files and folders.
 const NAME_SURROGATE: u32 = 0x2000_0000;
@@ -43,6 +46,8 @@ pub(crate) struct Entry {
     pub is_dir: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    /// The contents are not on this disk, so reading them would download them.
+    pub online_only: bool,
 }
 
 /// Calls `visit` for everything directly inside `path`, except links and junctions.
@@ -131,6 +136,7 @@ fn parse_record(record: &[u8]) -> Option<(usize, Option<Entry>)> {
         is_dir: attributes & FILE_ATTRIBUTE_DIRECTORY != 0,
         size,
         modified: system_time(modified),
+        online_only: attributes & ELSEWHERE != 0,
     });
     Some((next, entry))
 }
@@ -185,6 +191,23 @@ mod tests {
         .concat();
 
         assert_eq!(names(&buffer), vec![("cloud".into(), true), ("share.txt".into(), false)]);
+    }
+
+    #[test]
+    fn files_that_would_have_to_be_downloaded_are_marked() {
+        const ARCHIVE: u32 = 0x20;
+        let buffer = [
+            record("local", ARCHIVE, 0, false),
+            record("offline", ARCHIVE | 0x1000, 0, false),
+            record("on open", 0x4_0000, 0, false),
+            record("on access", ARCHIVE | 0x40_0000, 0, true),
+        ]
+        .concat();
+        let mut marked = Vec::new();
+
+        parse(&buffer, &mut |entry| marked.push(entry.online_only)).unwrap();
+
+        assert_eq!(marked, [false, true, true, true]);
     }
 
     #[test]

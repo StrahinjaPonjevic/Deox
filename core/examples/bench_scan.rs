@@ -2,8 +2,8 @@
 //!
 //! cargo run --release -p deox-core --example bench_scan -- <path> [runs] [--dupes]
 //!
-//! `--dupes` also times the duplicate search, which reads file contents (and may download
-//! cloud-only files).
+//! `--dupes` also times the duplicate search, which reads file contents. Files that are only in
+//! cloud storage are left alone.
 
 use deox_core::dupes::find_duplicates;
 use deox_core::orphans::find_orphaned_appdata;

@@ -5,6 +5,7 @@ use deox_core::report::{Category, Confidence, Finding, KeptCopy};
 use deox_core::scan::{scan, Cancel};
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 fn write(path: &Path, content: &[u8]) {
@@ -48,6 +49,25 @@ fn copies_under_dot_names_are_left_to_their_tools() {
     write(&dir.path().join(".git/objects/c"), b"same content");
     assert!(find(&dir.path().join(".git")).groups.is_empty());
     assert!(find(&dir.path().join(".git/objects")).groups.is_empty());
+}
+
+/// Reading a file that is only in cloud storage would download it. The offline attribute, the one
+/// such mark that can be set by hand, stands in for the others.
+#[test]
+fn files_whose_contents_are_elsewhere_are_not_read() {
+    let dir = temp_dir();
+    write(&dir.path().join("a.txt"), b"same content");
+    write(&dir.path().join("b.txt"), b"same content");
+    let mark = |flag: &str| {
+        let status = Command::new("attrib").arg(flag).arg(dir.path().join("b.txt")).status().unwrap();
+        assert!(status.success());
+    };
+
+    mark("+O");
+    assert!(find(dir.path()).groups.is_empty());
+
+    mark("-O");
+    assert_eq!(find(dir.path()).groups.len(), 1, "once it is here, it is compared");
 }
 
 /// A copy in the Recycle Bin is gone once the bin is emptied, so it must never be the one kept.

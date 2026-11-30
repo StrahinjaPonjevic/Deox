@@ -65,6 +65,8 @@ pub struct FileEntry {
     pub name: Box<OsStr>,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    /// The contents are not on this disk (cloud storage), so nothing should read them.
+    pub online_only: bool,
 }
 
 pub struct ScanError {
@@ -196,7 +198,7 @@ impl IndexBuilder {
             panic!("{} is not a file path", path.display());
         };
         let dir = self.dir(parent);
-        self.index.files.push(FileEntry { dir, name: name.into(), size, modified });
+        self.index.files.push(FileEntry { dir, name: name.into(), size, modified, online_only: false });
     }
 
     pub fn finish(mut self) -> Index {
@@ -282,9 +284,10 @@ pub fn scan_parts(
                 }
                 let path = listing.path.join(&file.name);
                 let name = file.name.into_boxed_os_str();
-                builder.index.files.push(FileEntry { dir, name, size: file.size, modified: file.modified });
-                bytes += file.size;
-                progress(builder.index.files.len() as u64, bytes, &path, file.size);
+                let Entry { size, modified, online_only, .. } = file;
+                builder.index.files.push(FileEntry { dir, name, size, modified, online_only });
+                bytes += size;
+                progress(builder.index.files.len() as u64, bytes, &path, size);
             }
         }
     });

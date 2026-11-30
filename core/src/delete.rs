@@ -6,9 +6,10 @@ use crate::report::{Category, Confidence, Finding};
 use crate::scan::{scan, Cancel};
 use anyhow::{anyhow, bail, Context, Result};
 use directories::ProjectDirs;
-use std::fs::{self, OpenOptions};
 use std::cell::RefCell;
-use std::io::Write;
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -41,6 +42,18 @@ impl Outcome {
             Outcome::Changed => "SKIPPED:changed".into(),
             Outcome::Failed(why) => format!("FAILED:{}", why.replace(['\t', '\r', '\n'], " ")),
         }
+    }
+
+    fn from_label(label: &str) -> Option<Outcome> {
+        Some(match label {
+            "DELETED" => Outcome::Deleted,
+            "DRY-RUN" => Outcome::WouldDelete,
+            "SKIPPED:protected" => Outcome::Protected,
+            "SKIPPED:not-deletable" => Outcome::NotDeletable,
+            "SKIPPED:missing" => Outcome::Missing,
+            "SKIPPED:changed" => Outcome::Changed,
+            _ => Outcome::Failed(label.strip_prefix("FAILED:")?.into()),
+        })
     }
 }
 
@@ -102,9 +115,7 @@ pub fn delete_with_progress(
         done += 1;
         if let Some(file) = log_file.borrow_mut().as_mut() {
             while let Some(Some(outcome)) = outcomes.get(logged) {
-                let finding = &findings[logged];
-                let line = format!("{}\t{}\t{}\t{}\n", timestamp(), outcome.label(), finding.size, finding.path.display());
-                file.write_all(line.as_bytes()).context("cannot write the action log")?;
+                log_result(file, &findings[logged], outcome)?;
                 logged += 1;
             }
         }
@@ -137,6 +148,14 @@ pub fn delete_with_progress(
             settle(j, outcome, &mut outcomes)?;
         }
     }
+    // An item left unhandled by a cancellation holds back the lines of those settled after it.
+    if let Some(file) = log_file.borrow_mut().as_mut() {
+        for (finding, outcome) in findings.iter().zip(&outcomes).skip(logged) {
+            if let Some(outcome) = outcome {
+                log_result(file, finding, outcome)?;
+            }
+        }
+    }
 
     let entries: Vec<DeleteEntry> = findings
         .iter()
@@ -145,6 +164,11 @@ pub fn delete_with_progress(
         .collect();
     let not_attempted = total - entries.len();
     Ok(DeleteReport { entries, cancelled, not_attempted })
+}
+
+fn log_result(file: &mut fs::File, finding: &Finding, outcome: &Outcome) -> Result<()> {
+    let line = format!("{}\t{}\t{}\t{}\n", timestamp(), outcome.label(), finding.size, finding.path.display());
+    file.write_all(line.as_bytes()).context("cannot write the action log")
 }
 
 /// Records the items about to be moved, so a crash during the move still leaves a trace.
@@ -235,6 +259,78 @@ fn open_log(path: &Path) -> Result<fs::File> {
 fn timestamp() -> String {
     let now = OffsetDateTime::now_utc();
     now.replace_nanosecond(0).unwrap_or(now).format(&Rfc3339).unwrap_or_default()
+}
+
+/// One action as the log records it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LogEntry {
+    /// When the line was written, in UTC, such as `2026-11-30T14:05:09Z`.
+    pub time: String,
+    /// `None`: a move was announced and no result was ever written, so the item may be gone.
+    pub outcome: Option<Outcome>,
+    pub size: u64,
+    pub path: PathBuf,
+}
+
+#[derive(Default)]
+pub struct ActionLog {
+    /// Newest first.
+    pub entries: Vec<LogEntry>,
+    /// Lines that are not in the log's format, for example one cut short by a crash.
+    pub unreadable: usize,
+}
+
+/// Reads the log that [`delete`] writes; empty if nothing was ever logged. A move and the line
+/// that announced it make one entry.
+pub fn read_log(log: &Path) -> Result<ActionLog> {
+    // shortcut: the whole log is read at once; read it from the end, a page at a time, if it
+    // grows to hundreds of megabytes.
+    let bytes = match fs::read(log) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(ActionLog::default()),
+        Err(e) => return Err(e).with_context(|| format!("cannot read the action log {}", log.display())),
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut read = ActionLog::default();
+    // Where the announced moves that still have no result are, by path.
+    let mut announced: HashMap<&str, usize> = HashMap::new();
+    for line in text.lines() {
+        let Some((time, outcome, size, path)) = parse_line(line) else {
+            read.unreadable += 1;
+            continue;
+        };
+        // Only moves are announced. A skipped item has no announcement, so its line must not
+        // stand in for the result of an earlier, interrupted move of the same path.
+        let settles = match outcome {
+            Some(Outcome::Deleted | Outcome::Failed(_)) => announced.remove(path),
+            None => {
+                announced.insert(path, read.entries.len());
+                None
+            }
+            Some(_) => None,
+        };
+        let entry = LogEntry { time: time.into(), outcome, size, path: path.into() };
+        match settles {
+            Some(at) => read.entries[at] = entry,
+            None => read.entries.push(entry),
+        }
+    }
+    read.entries.reverse();
+    Ok(read)
+}
+
+fn parse_line(line: &str) -> Option<(&str, Option<Outcome>, u64, &str)> {
+    let mut fields = line.splitn(4, '\t');
+    let (time, label, size, path) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+    // A tab cannot be part of a Windows file name: two lines ran together.
+    if path.is_empty() || path.contains('\t') {
+        return None;
+    }
+    let outcome = match label {
+        "PENDING" => None,
+        _ => Some(Outcome::from_label(label)?),
+    };
+    Some((time, outcome, size.parse().ok()?, path))
 }
 
 /// Starts the program's own uninstaller. The caller must have the user's confirmation first.

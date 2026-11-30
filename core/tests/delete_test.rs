@@ -1,4 +1,4 @@
-use deox_core::delete::{delete, delete_with_progress, launch_uninstaller, Outcome};
+use deox_core::delete::{delete, delete_with_progress, launch_uninstaller, read_log, Outcome};
 use deox_core::report::{add_duplicates, Category, Confidence, Finding, Report};
 use deox_core::rules::Rules;
 use deox_core::scan::{scan, Cancel};
@@ -249,6 +249,78 @@ fn every_action_is_logged_with_path_size_and_time() {
     assert_eq!(fields[2], "5");
     assert_eq!(fields[3], file.to_string_lossy());
     assert!(lines[1].contains("SKIPPED") && lines[1].contains("missing.tmp"));
+
+    let read = read_log(&log).unwrap();
+    let entries: Vec<_> = read.entries.iter().map(|e| (e.outcome.clone(), e.size, e.path.clone())).collect();
+    // Newest first, and the announced move is one entry with its result.
+    assert_eq!(entries, [(Some(Outcome::Missing), 1, missing), (Some(Outcome::Deleted), 5, file)]);
+    assert_eq!(read.unreadable, 0);
+}
+
+#[test]
+fn the_log_shows_interrupted_moves_and_counts_damaged_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("actions.log");
+    assert!(read_log(&log).unwrap().entries.is_empty(), "no log yet is an empty one");
+    let mut text = String::from(
+        "t1\tPENDING\t10\tC:\\cut off\n\
+         t2\tSKIPPED:missing\t10\tC:\\cut off\n\
+         t3\tPENDING\t20\tC:\\retried\n\
+         t4\tPENDING\t20\tC:\\retried\n\
+         t5\tFAILED:in use\t20\tC:\\retried\n\
+         t6\tDELETED\t30\tC:\\before announcements\n\
+         t7\tDELETED\t1\tC:\\halft8\tPENDING\t1\tC:\\next\n\
+         not a log line\n\
+         t9\tDELETED\tmany\tC:\\x\n",
+    )
+    .into_bytes();
+    // Bytes that are not UTF-8 must not keep the rest of the log from being read.
+    text.extend_from_slice(b"t10\tDELETED\t4\tC:\\\xff\n");
+    fs::write(&log, text).unwrap();
+
+    let read = read_log(&log).unwrap();
+
+    let entries: Vec<_> = read.entries.iter().map(|e| (e.time.as_str(), e.outcome.clone())).collect();
+    assert_eq!(
+        entries,
+        [
+            ("t10", Some(Outcome::Deleted)),
+            ("t6", Some(Outcome::Deleted)),
+            ("t5", Some(Outcome::Failed("in use".into()))),
+            // The earlier of two announcements never got a result.
+            ("t3", None),
+            ("t2", Some(Outcome::Missing)),
+            // A later skip of the same path does not settle an interrupted move.
+            ("t1", None),
+        ]
+    );
+    assert_eq!(read.unreadable, 3);
+}
+
+#[test]
+fn a_log_that_cannot_be_read_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+
+    assert!(read_log(dir.path()).is_err());
+}
+
+#[test]
+fn a_cancelled_run_still_logs_what_it_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["first.tmp", "gone.tmp", "last.tmp"].map(|name| dir.path().join(name));
+    paths.iter().for_each(|path| write(path, b"data"));
+    let findings: Vec<_> = paths.iter().map(|path| finding(path)).collect();
+    fs::remove_file(&paths[1]).unwrap();
+    let log = dir.path().join("actions.log");
+    let cancel = Cancel::default();
+
+    // The skip is settled while the file before it still waits to be moved.
+    let report = delete_with_progress(&findings, false, &log, &|_, _| cancel.cancel(), &cancel).unwrap();
+
+    assert!(report.cancelled && paths[0].exists());
+    let read = read_log(&log).unwrap();
+    let entries: Vec<_> = read.entries.into_iter().map(|e| (e.outcome, e.path)).collect();
+    assert_eq!(entries, [(Some(Outcome::Missing), paths[1].clone())]);
 }
 
 #[test]

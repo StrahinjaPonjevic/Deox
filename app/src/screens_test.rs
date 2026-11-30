@@ -886,6 +886,75 @@ fn the_quick_scan_is_offered_first_and_its_results_say_what_they_are() {
     assert!(h.query_by_label_contains("A quick scan, without duplicates.").is_some());
 }
 
+const SMALLEST: egui::Vec2 = egui::vec2(780.0, 520.0);
+
+/// The start screen of the smallest window, reading the action log from `log`.
+fn history_harness(log: PathBuf) -> Harness<'static, DeoxApp> {
+    let mut h = harness(SMALLEST, |app| app.log_file = Some(log));
+    h.run();
+    h.get_by_label("History").click();
+    h.run();
+    h
+}
+
+#[test]
+fn history_lists_what_was_moved_and_what_was_skipped_in_the_smallest_window() {
+    let _gpu = gpu();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("actions.log");
+    let mut text: String =
+        (0..500).map(|i| format!("2026-11-19T22:31:45Z\tDELETED\t40960\tC:\\Users\\you\\AppData\\Local\\D3DSCache\\{i}.cache\n")).collect();
+    text.push_str("2026-11-20T08:00:00Z\tSKIPPED:changed\t5\tC:\\Demo\\changed.tmp\n");
+    text.push_str("2026-11-20T08:00:01Z\tFAILED:in use\t1500000000\tC:\\Demo\\a rather long folder name\\and a longer one inside it\\locked.bin\n");
+    text.push_str("2026-11-20T08:00:02Z\tPENDING\t7\tC:\\Demo\\interrupted.tmp\n");
+    text.push_str("half a li");
+    fs::write(&log, text).unwrap();
+
+    let mut h = history_harness(log);
+    shot(&mut h, "history");
+
+    for label in ["2026-11-20 08:00:00", "Moved", "Skipped: changed", "Failed", "No result", "503 items", "1 line of the log couldn't be read."] {
+        assert!(h.query_all_by_label(label).next().is_some(), "{label}");
+    }
+    for button in ["Show log file", "Close"] {
+        let rect = h.get_by_label(button).rect();
+        assert!(rect.max.x <= SMALLEST.x && rect.max.y <= SMALLEST.y, "{button} is on screen: {rect:?}");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().history.is_none());
+}
+
+#[test]
+fn the_top_bar_stays_on_one_line_with_several_drives() {
+    let _gpu = gpu();
+    let mut h = harness(SMALLEST, |app| app.drives = ["C:\\", "D:\\", "E:\\", "F:\\"].map(String::from).to_vec());
+    shot(&mut h, "home_four_drives");
+
+    let (first, last) = (h.get_by_label("Browse…").rect(), h.get_by_label("History").rect());
+    assert!(last.min.y < first.max.y && last.max.x <= SMALLEST.x, "{first:?} {last:?}");
+}
+
+#[test]
+fn history_without_a_log_says_so_and_one_that_cannot_be_read_is_reported() {
+    let _gpu = gpu();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = history_harness(dir.path().join("actions.log"));
+    shot(&mut h, "history_empty");
+
+    assert!(h.query_by_label("Nothing has been recorded yet.").is_some());
+    h.get_by_label("Close").click();
+    h.run();
+    assert!(h.state().history.is_none());
+
+    // A folder in the log's place cannot be read as one.
+    h.state_mut().log_file = Some(dir.path().into());
+    h.get_by_label("History").click();
+    h.run();
+    assert!(h.state().history.is_none());
+    assert!(h.state().error.as_deref().is_some_and(|e| e.contains("cannot read the action log")));
+}
+
 #[test]
 fn the_start_screen_fits_the_smallest_window_with_one_drive() {
     let _gpu = gpu();

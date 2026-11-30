@@ -2,13 +2,14 @@
 
 mod actions;
 mod extensions;
+mod history_dialog;
 mod map;
 mod rules_dialog;
 mod tree;
 mod ui;
 mod worker;
 
-use deox_core::delete::{launch_uninstaller, DeleteReport, Outcome};
+use deox_core::delete::{default_log_path, launch_uninstaller, DeleteReport, Outcome};
 use deox_core::ignore::{default_ignore_path, Ignored};
 use deox_core::quick::quick_areas;
 use deox_core::rules::default_rules_folder;
@@ -19,6 +20,7 @@ use deox_core::treemap::{FolderTree, LiveTree};
 use eframe::egui::{self, Color32, RichText};
 use actions::Action;
 use extensions::FileTypes;
+use history_dialog::{HistoryChoice, HistoryDialog};
 use map::{Coloring, LiveMap, MapState, Pick};
 use rules_dialog::{Choice, RulesDialog};
 use tree::{Entry, TreeState};
@@ -62,6 +64,7 @@ fn main() -> eframe::Result {
             app.use_ignore_file(default_ignore_path());
             app.rules_folder = default_rules_folder();
             app.switches_file = default_switches_path();
+            app.log_file = default_log_path();
             Ok(Box::new(app))
         }),
     )
@@ -182,6 +185,9 @@ struct DeoxApp {
     /// The file that keeps the switched off rules, and the window that edits it while open.
     switches_file: Option<PathBuf>,
     rules_dialog: Option<RulesDialog>,
+    /// The action log, and the window that shows it while open.
+    log_file: Option<PathBuf>,
+    history: Option<HistoryDialog>,
     error: Option<String>,
 }
 
@@ -267,6 +273,8 @@ impl DeoxApp {
             rules_folder: None,
             switches_file: None,
             rules_dialog: None,
+            log_file: None,
+            history: None,
             error: None,
         }
     }
@@ -332,7 +340,19 @@ impl DeoxApp {
             || self.pending_uninstall.is_some()
             || self.show_ignored
             || self.rules_dialog.is_some()
+            || self.history.is_some()
             || self.error.is_some()
+    }
+
+    fn open_history(&mut self) {
+        let Some(log) = &self.log_file else {
+            self.error = Some("Deox can't find a folder for the action log.".into());
+            return;
+        };
+        match HistoryDialog::open(log) {
+            Ok(dialog) => self.history = Some(dialog),
+            Err(e) => self.error = Some(format!("{e:#}")),
+        }
     }
 
     fn open_rules(&mut self) {
@@ -592,9 +612,12 @@ impl DeoxApp {
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             ui.label("Folder or drive:");
+            // The field gives up width so that the buttons after it, one per drive among them, fit on its line.
+            let buttons = 330.0 + 40.0 * self.drives.len() as f32;
+            let width = (ui.available_size_before_wrap().x - buttons).clamp(160.0, 360.0);
             let field = ui.add_enabled(
                 idle,
-                egui::TextEdit::singleline(&mut self.root).desired_width(360.0).hint_text(r"C:\Users\you"),
+                egui::TextEdit::singleline(&mut self.root).desired_width(width).hint_text(r"C:\Users\you"),
             );
             if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && idle && !self.root.trim().is_empty() {
                 self.start_scan();
@@ -629,6 +652,11 @@ impl DeoxApp {
                     let quick = ui.add_enabled(idle, egui::Button::new("Quick scan"));
                     if quick.on_hover_text(QUICK_CAPTION).clicked() {
                         self.start_quick_scan();
+                    }
+                    ui.separator();
+                    let history = ui.add_enabled(idle, egui::Button::new("History"));
+                    if history.on_hover_text("What was moved to the Recycle Bin").clicked() {
+                        self.open_history();
                     }
                 }
             }
@@ -1315,6 +1343,12 @@ impl DeoxApp {
             None if escape => self.rules_dialog = None,
             None => {}
         }
+        match self.history.as_ref().and_then(|dialog| dialog.show(ctx)) {
+            Some(HistoryChoice::ShowLog(log)) => self.apply_action(Action::OpenInExplorer(log)),
+            Some(HistoryChoice::Close) => self.history = None,
+            None if escape => self.history = None,
+            None => {}
+        }
         self.error_dialog(ctx, escape);
     }
 
@@ -1468,7 +1502,9 @@ impl DeoxApp {
                             ui.add(egui::Label::new(RichText::new(e.path.display().to_string()).weak().small()).wrap());
                         }
                         if problems.len() > MAX_LISTED_SKIPS {
-                            ui.label(format!("…and {} more. All of them are in the action log.", items(problems.len() - MAX_LISTED_SKIPS)));
+                            // A preview is not recorded, so only a real move can be looked up later.
+                            let elsewhere = if *dry_run { "" } else { " History lists all of them." };
+                            ui.label(format!("…and {} more.{elsewhere}", items(problems.len() - MAX_LISTED_SKIPS)));
                         }
                     });
                 }

@@ -4,6 +4,7 @@ use deox_core::delete::{default_log_path, delete_with_progress, DeleteReport};
 use deox_core::recycle::{empty_bin, Bin, BinContents};
 use eframe::egui;
 use deox_core::dupes::{find_duplicates, keep_references};
+use deox_core::empty::find_empty;
 use deox_core::orphans::find_orphaned_appdata;
 use deox_core::path_list::PathList;
 use deox_core::programs::{installed_programs, AppxRegistry, BloatwareList, WindowsRegistry};
@@ -285,6 +286,14 @@ fn analyze(
         findings.extend(find_orphaned_appdata(&index.root, index, &programs, &covered, SystemTime::now()));
     }
     findings.extend(BloatwareList::builtin()?.evaluate(&programs));
+    // Needs the whole tree to tell that a folder holds nothing. What a switched off rule matched
+    // stays out, like everything listed already.
+    if whole {
+        for index in &indexes {
+            let covered: Vec<Finding> = findings.iter().chain(&silenced).cloned().collect();
+            findings.extend(find_empty(index, &covered));
+        }
+    }
     // Before the ignored paths go, so that a copy in a reference folder can take over its group.
     keep_references(&mut findings, &references);
     ignored.filter(&mut findings);

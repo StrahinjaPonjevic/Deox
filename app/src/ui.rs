@@ -85,6 +85,8 @@ pub(crate) fn category_name(category: Category) -> &'static str {
         Category::OldLarge => "Old large files",
         Category::OrphanedAppData => "Orphaned app data",
         Category::Bloatware => "Installed programs worth a look",
+        Category::EmptyFolder => "Empty folders",
+        Category::EmptyFile => "Empty files",
     }
 }
 

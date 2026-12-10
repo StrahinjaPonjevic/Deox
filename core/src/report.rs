@@ -12,6 +12,8 @@ pub enum Category {
     OldLarge,
     OrphanedAppData,
     Bloatware,
+    EmptyFolder,
+    EmptyFile,
 }
 
 /// How much attention a finding needs from the user.

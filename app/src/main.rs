@@ -528,8 +528,8 @@ impl DeoxApp {
         self.tab = if scanned.is_some() { Tab::Explorer } else { Tab::Cleanup };
         self.file_types = scanned.as_ref().map(|s| FileTypes::new(&s.tree)).unwrap_or_default();
         self.results = Some(Results::new(findings, files, unreadable, scanned));
-        // A long list of duplicates would push everything else off screen; the user opens it on purpose.
-        self.collapsed.insert(Category::Duplicate);
+        // Long lists where each item needs a look would push everything else off screen; the user opens them on purpose.
+        self.collapsed.extend([Category::Duplicate, Category::EmptyFolder, Category::EmptyFile]);
         self.map = MapState::default();
         self.directory = TreeState::default();
         self.reveal_start = self.ctx.input(|i| i.time);

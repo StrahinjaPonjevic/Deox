@@ -86,7 +86,7 @@ cargo run --release -p deox
 cargo test --workspace
 ```
 
-The pictures in `docs/` are drawn by the app itself from a made-up user folder. After a change to the screens, make them again with `$env:DEOX_README = 1; cargo test -p deox readme_pictures` (needs a GPU). The intro animation is a [Remotion](https://www.remotion.dev) project in `docs/intro` made from those pictures: run `npm install`, then `npm run gif` there (needs Node.js). The app icon is drawn from [app/assets/icon.svg](app/assets/icon.svg): after a change, `npm run icon` in the same folder writes `icon.ico` and `icon.png` beside it.
+The pictures in `docs/` are drawn by the app itself from a made-up user folder. After a change to the screens, make them again with `$env:DEOX_README = 1; cargo test -p deox readme_pictures` (needs a GPU). The intro animation is a [Remotion](https://www.remotion.dev) project in `docs/intro` that shows the same folder as a 3D city of its files: run `npm install`, then `npm run gif` there (needs Node.js and a GPU). The app icon is drawn from [app/assets/icon.svg](app/assets/icon.svg): after a change, `npm run icon` in the same folder writes `icon.ico` and `icon.png` beside it.
 
 To publish a release, push a tag that starts with `v`, such as `v0.1.0`. The release workflow tests the code, builds the program and attaches it to a new GitHub release for that tag.
 

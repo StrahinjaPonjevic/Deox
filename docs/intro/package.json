@@ -4,7 +4,8 @@
   "description": "The intro animation in the README, made from pictures the app draws of itself.",
   "scripts": {
     "studio": "remotion studio src/index.ts",
-    "gif": "remotion render src/index.ts Intro out/frames --sequence --image-format=png --scale=0.75 && node encode-gif.mjs out/frames ../intro.gif"
+    "gif": "remotion render src/index.ts Intro out/frames --sequence --image-format=png --scale=0.75 && node encode-gif.mjs out/frames ../intro.gif",
+    "social": "remotion still src/index.ts Social ../social-preview.png"
   },
   "dependencies": {
     "@remotion/cli": "4.0.549",

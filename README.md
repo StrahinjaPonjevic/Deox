@@ -67,6 +67,8 @@ Each release on the [Releases](https://github.com/StrahinjaPonjevic/Deox/release
 
 The result must match the text in the `.sha256` file (letter case aside).
 
+The program is not code-signed yet, so on the first start Windows may say *Windows protected your PC*. Choose *More info*, then *Run anyway*. The checksum above, the source in this repository and the release workflow that built the file show what you are running.
+
 ## Build and run
 
 Requires a recent stable Rust toolchain on Windows.

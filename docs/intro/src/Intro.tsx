@@ -6,19 +6,19 @@ import { AbsoluteFill, Easing, Img, interpolate, spring, staticFile, useCurrentF
 loadFont({ family: "Lato", url: staticFile("fonts/Lato-Light.ttf"), weight: "300" });
 loadFont({ family: "JetBrains Mono", url: staticFile("fonts/JetBrainsMono.ttf") });
 
-const BG = "#15191D";
-const PANEL = "#1D2329";
-const BORDER = "#2E3841";
-const TEXT = "#E6ECF0";
-const MUTED = "#9AA7B2";
-const TEAL = "#4FC3A8";
-const SANS = "Lato, sans-serif";
-const MONO = "'JetBrains Mono', monospace";
+export const BG = "#15191D";
+export const PANEL = "#1D2329";
+export const BORDER = "#2E3841";
+export const TEXT = "#E6ECF0";
+export const MUTED = "#9AA7B2";
+export const TEAL = "#4FC3A8";
+export const SANS = "Lato, sans-serif";
+export const MONO = "'JetBrains Mono', monospace";
 
-/// The window that shows the app, sized to the stills (2200 × 1440).
+/** The window that shows the app, sized to the stills (2200 × 1440). */
 const WIDTH = 900;
 const SCREEN_HEIGHT = Math.round((WIDTH * 1440) / 2200);
-const BAR = 32;
+export const BAR = 32;
 const LEFT = (1280 - WIDTH) / 2;
 const TOP = 140;
 
@@ -56,7 +56,7 @@ const Layer: React.FC<{
   );
 };
 
-const TitleBar = () => (
+export const TitleBar = () => (
   <div
     style={{
       height: BAR,

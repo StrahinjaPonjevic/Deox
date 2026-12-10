@@ -1,21 +1,24 @@
 {
   "name": "deox-intro",
   "private": true,
-  "description": "The intro animation in the README, made from pictures the app draws of itself.",
+  "description": "The intro animation in the README: the demo folder from the screenshots as a 3D city of its files.",
   "scripts": {
     "studio": "remotion studio src/index.ts",
-    "gif": "remotion render src/index.ts Intro out/frames --sequence --image-format=png --scale=0.75 && node encode-gif.mjs out/frames ../intro.gif",
+    "gif": "remotion render src/index.ts Intro out/frames --sequence --image-format=png --scale=0.6 && node encode-gif.mjs out/frames ../intro.gif",
     "social": "remotion still src/index.ts Social ../social-preview.png",
     "icon": "node make-icon.mjs"
   },
   "dependencies": {
+    "@react-three/fiber": "9.8.2",
     "@remotion/cli": "4.0.549",
     "@remotion/fonts": "4.0.549",
+    "@remotion/three": "4.0.549",
     "@resvg/resvg-js": "2.6.2",
     "gifenc": "1.0.3",
     "pngjs": "7.0.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "remotion": "4.0.549"
+    "remotion": "4.0.549",
+    "three": "0.187.0"
   }
 }

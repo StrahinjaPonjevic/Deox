@@ -1,6 +1,7 @@
 // Turns the frames Remotion renders into a small GIF. Remotion's own GIF stores every frame
-// whole; here all frames share one palette, a frame equal to the one before only lengthens it,
-// and what did not change since the frame before is left transparent, which takes next to nothing.
+// whole; here a frame equal to the one before only lengthens it, and what did not change since
+// the frame before is left transparent, which takes next to nothing. Each frame gets a palette of
+// its own, so the glows of the 3D scene keep their gradients instead of breaking into bands.
 //
 // node encode-gif.mjs <folder of PNG frames> <out.gif>
 
@@ -23,16 +24,6 @@ const frames = names
   .map((name) => PNG.sync.read(fs.readFileSync(path.join(folder, name))));
 const { width, height } = frames[0];
 
-// One palette from a sample of the frames, with the last entry kept free for transparency.
-const sampled = frames.filter((_, i) => i % 4 === 0);
-const sample = new Uint8Array(sampled.length * width * height * 4);
-sampled.forEach((frame, i) => sample.set(frame.data, i * width * height * 4));
-const colors = quantize(sample, TRANSPARENT);
-const palette = [...colors];
-while (palette.length < 256) {
-  palette.push([0, 0, 0]);
-}
-
 /** Centiseconds, the unit of GIF delays; rounding each frame's start keeps the total exact. */
 const start = (i) => Math.round((i * STEP * 100) / FPS);
 
@@ -42,19 +33,32 @@ let pending = null;
 const flush = () => {
   if (pending) {
     const delay = (start(pending.end) - start(pending.begin)) * 10;
-    gif.writeFrame(pending.pixels, width, height, { palette, delay, transparent: true, transparentIndex: TRANSPARENT, dispose: 1 });
+    gif.writeFrame(pending.pixels, width, height, { palette: pending.palette, delay, transparent: true, transparentIndex: TRANSPARENT, dispose: 1 });
   }
 };
-frames.forEach((frame, i) => {
-  const pixels = applyPalette(frame.data, colors);
-  if (shown && pixels.every((p, j) => p === shown[j])) {
+frames.forEach(({ data }, i) => {
+  if (shown && data.equals(shown)) {
     pending.end = i + 1;
     return;
   }
   flush();
-  const changes = shown ? pixels.map((p, j) => (p === shown[j] ? TRANSPARENT : p)) : pixels;
-  pending = { pixels: changes, begin: i, end: i + 1 };
-  shown = pixels;
+  // The last palette entry stays free for transparency.
+  const colors = quantize(data, TRANSPARENT);
+  const palette = [...colors];
+  while (palette.length < 256) {
+    palette.push([0, 0, 0]);
+  }
+  const pixels = applyPalette(data, colors);
+  if (shown) {
+    for (let j = 0; j < pixels.length; j++) {
+      const k = j * 4;
+      if (data[k] === shown[k] && data[k + 1] === shown[k + 1] && data[k + 2] === shown[k + 2]) {
+        pixels[j] = TRANSPARENT;
+      }
+    }
+  }
+  pending = { pixels, palette, begin: i, end: i + 1 };
+  shown = data;
 });
 flush();
 gif.finish();

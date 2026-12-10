@@ -15,7 +15,7 @@
 </div>
 
 <p align="center">
-  <img src="docs/intro.gif" alt="Deox scanning a user folder, showing it in Disk Explorer and listing cleanup suggestions" width="880">
+  <img src="docs/intro.gif" alt="A user folder as a 3D city of its files: Deox scans it, shows where the space went, explains what can go, moves it to the Recycle Bin and turns into its logo" width="880">
 </p>
 
 <p align="center">

@@ -32,6 +32,16 @@ System and personal folders (Windows, Program Files, ProgramData, Documents, Pic
 
 "Preview only" is on by default in the confirmation window: it runs every check and reports what would happen without touching anything.
 
+## Download
+
+Each release on the [Releases](https://github.com/StrahinjaPonjevic/Deox/releases) page has `deox-<version>-windows-x64.exe`, a single program that needs no installation, and its SHA-256 checksum. To check the download in PowerShell:
+
+```powershell
+(Get-FileHash .\deox-<version>-windows-x64.exe -Algorithm SHA256).Hash
+```
+
+The result must match the text in the `.sha256` file (letter case aside).
+
 ## Build and run
 
 Requires a recent stable Rust toolchain on Windows.
@@ -40,6 +50,8 @@ Requires a recent stable Rust toolchain on Windows.
 cargo run --release -p deox
 cargo test --workspace
 ```
+
+To publish a release, push a tag that starts with `v`, such as `v0.1.0`. The release workflow tests the code, builds the program and attaches it to a new GitHub release for that tag.
 
 ## Extending the rules
 

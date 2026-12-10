@@ -13,7 +13,10 @@ const POINTS = ["A whole C: drive in about 4 seconds", "Every suggestion explain
 export const Social = () => (
   <AbsoluteFill style={{ background: BG }}>
     <div style={{ position: "absolute", left: 72, top: 0, bottom: 0, width: 500, display: "flex", flexDirection: "column", justifyContent: "center" }}>
-      <div style={{ fontFamily: SANS, fontWeight: 300, fontSize: 120, letterSpacing: 6, color: TEXT, lineHeight: 1 }}>Deox</div>
+      <div style={{ display: "flex", alignItems: "center", gap: 28 }}>
+        <Img src={staticFile("icon.png")} style={{ width: 104, height: 104 }} />
+        <div style={{ fontFamily: SANS, fontWeight: 300, fontSize: 120, letterSpacing: 6, color: TEXT, lineHeight: 1 }}>Deox</div>
+      </div>
       <div style={{ width: 110, height: 3, background: TEAL, borderRadius: 2, margin: "26px 0 26px" }} />
       <div style={{ fontFamily: SANS, fontWeight: 300, fontSize: 32, lineHeight: 1.3, color: TEXT }}>
         See what fills your Windows disk,

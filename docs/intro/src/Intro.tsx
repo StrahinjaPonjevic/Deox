@@ -70,7 +70,7 @@ export const TitleBar = () => (
       color: MUTED,
     }}
   >
-    <div style={{ width: 12, height: 12, borderRadius: 3, background: TEAL, marginRight: 10 }} />
+    <Img src={staticFile("icon.png")} style={{ width: 16, height: 16, marginRight: 10 }} />
     Deox
     <div style={{ flex: 1 }} />
     <div style={{ display: "flex", gap: 26, fontSize: 13 }}>
@@ -172,6 +172,10 @@ const Card: React.FC<{ start: number; end: number; lines: React.ReactNode }> = (
   const later = spring({ frame: frame - start - 10, fps, config: { damping: 200 } });
   return (
     <AbsoluteFill style={{ alignItems: "center", justifyContent: "center", opacity }}>
+      <Img
+        src={staticFile("icon.png")}
+        style={{ width: 120, height: 120, marginBottom: 16, opacity: grow, transform: `scale(${0.8 + 0.2 * grow})` }}
+      />
       <div
         style={{
           fontFamily: SANS,

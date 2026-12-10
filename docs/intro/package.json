@@ -5,11 +5,13 @@
   "scripts": {
     "studio": "remotion studio src/index.ts",
     "gif": "remotion render src/index.ts Intro out/frames --sequence --image-format=png --scale=0.75 && node encode-gif.mjs out/frames ../intro.gif",
-    "social": "remotion still src/index.ts Social ../social-preview.png"
+    "social": "remotion still src/index.ts Social ../social-preview.png",
+    "icon": "node make-icon.mjs"
   },
   "dependencies": {
     "@remotion/cli": "4.0.549",
     "@remotion/fonts": "4.0.549",
+    "@resvg/resvg-js": "2.6.2",
     "gifenc": "1.0.3",
     "pngjs": "7.0.0",
     "react": "19.3.1",

@@ -55,7 +55,10 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 700.0])
             .with_min_inner_size([780.0, 520.0])
-            .with_title("Deox"),
+            .with_title("Deox")
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("the bundled icon is a PNG"),
+            ),
         ..Default::default()
     };
     eframe::run_native(

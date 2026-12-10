@@ -1,10 +1,18 @@
-# Deox
+<p align="center">
+  <img src="app/assets/icon.png" alt="" width="112">
+</p>
 
-**See what fills your Windows disk, and clean it up without the risk.**
+<h1 align="center">Deox</h1>
+
+<p align="center"><b>See what fills your Windows disk, and clean it up without the risk.</b></p>
+
+<div align="center">
 
 [![Latest release](https://img.shields.io/github/v/release/StrahinjaPonjevic/Deox)](https://github.com/StrahinjaPonjevic/Deox/releases/latest)
 [![MIT License](https://img.shields.io/github/license/StrahinjaPonjevic/Deox)](LICENSE)
 ![Windows 10 and 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
+
+</div>
 
 <p align="center">
   <img src="docs/intro.gif" alt="Deox scanning a user folder, showing it in Disk Explorer and listing cleanup suggestions" width="880">
@@ -78,7 +86,7 @@ cargo run --release -p deox
 cargo test --workspace
 ```
 
-The pictures in `docs/` are drawn by the app itself from a made-up user folder. After a change to the screens, make them again with `$env:DEOX_README = 1; cargo test -p deox readme_pictures` (needs a GPU). The intro animation is a [Remotion](https://www.remotion.dev) project in `docs/intro` made from those pictures: run `npm install`, then `npm run gif` there (needs Node.js).
+The pictures in `docs/` are drawn by the app itself from a made-up user folder. After a change to the screens, make them again with `$env:DEOX_README = 1; cargo test -p deox readme_pictures` (needs a GPU). The intro animation is a [Remotion](https://www.remotion.dev) project in `docs/intro` made from those pictures: run `npm install`, then `npm run gif` there (needs Node.js). The app icon is drawn from [app/assets/icon.svg](app/assets/icon.svg): after a change, `npm run icon` in the same folder writes `icon.ico` and `icon.png` beside it.
 
 To publish a release, push a tag that starts with `v`, such as `v0.1.0`. The release workflow tests the code, builds the program and attaches it to a new GitHub release for that tag.
 

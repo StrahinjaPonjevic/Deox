@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- A treemap of a disk in the app's teal, with one tile alight: the space Deox finds to free. -->
+  <defs>
+    <linearGradient id="panel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#27323B"/>
+      <stop offset="1" stop-color="#13181C"/>
+    </linearGradient>
+    <linearGradient id="teal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#66DEC0"/>
+      <stop offset="1" stop-color="#2A8571"/>
+    </linearGradient>
+    <linearGradient id="teal-deep" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#43B79B"/>
+      <stop offset="1" stop-color="#1E6455"/>
+    </linearGradient>
+    <linearGradient id="fire" x1="0" y1="1" x2="0.8" y2="0">
+      <stop offset="0" stop-color="#FF3D2E"/>
+      <stop offset="0.5" stop-color="#FF7F1F"/>
+      <stop offset="1" stop-color="#FFD04A"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FF6A2A" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#FF6A2A" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="inside">
+      <rect x="8" y="8" width="240" height="240" rx="56"/>
+    </clipPath>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#panel)"/>
+  <circle cx="184" cy="180" r="90" fill="url(#glow)" clip-path="url(#inside)"/>
+  <rect x="9" y="9" width="238" height="238" rx="55" fill="none" stroke="#3A4651" stroke-width="2"/>
+  <rect x="40" y="40" width="104" height="176" rx="14" fill="url(#teal)"/>
+  <rect x="152" y="40" width="64" height="92" rx="14" fill="url(#teal-deep)"/>
+  <rect x="152" y="140" width="64" height="76" rx="14" fill="url(#fire)"/>
+  <rect x="158" y="146" width="52" height="3" rx="1.5" fill="#FFE9A8" opacity="0.7"/>
+</svg>

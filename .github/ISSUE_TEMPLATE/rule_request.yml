@@ -1,0 +1,39 @@
+name: Cleanup rule
+description: A cache, temporary folder or leftover that Deox should suggest.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Rules are a few lines of data. [CONTRIBUTING.md](https://github.com/StrahinjaPonjevic/Deox/blob/main/CONTRIBUTING.md)
+        shows how to write one and try it without building Deox, if you would like to send it as a pull request.
+  - type: input
+    id: program
+    attributes:
+      label: Program
+      description: The program the folder belongs to, such as Spotify.
+    validations:
+      required: true
+  - type: input
+    id: path
+    attributes:
+      label: Path
+      description: >-
+        Where the folder or files are, with %LOCALAPPDATA%, %APPDATA% or %TEMP% in place of your user folder,
+        such as %LOCALAPPDATA%\Spotify\Data.
+    validations:
+      required: true
+  - type: textarea
+    id: safe
+    attributes:
+      label: Why it can go
+      description: >-
+        Does the program make the files again on its own, and does it work the same without them? Link its
+        documentation, or say what happened when you removed them.
+    validations:
+      required: true
+  - type: input
+    id: size
+    attributes:
+      label: Typical size
+      description: How large it gets on your computer, such as 2 GB.

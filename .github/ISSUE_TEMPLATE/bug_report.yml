@@ -1,0 +1,34 @@
+name: Bug report
+description: Deox did something wrong, or closed unexpectedly.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Deox version
+      description: It is in the name of the file you downloaded, such as deox-v0.1.1-windows-x64.exe.
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      description: Run `winver` to see it, such as Windows 11 24H2.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what Deox did instead.
+    validations:
+      required: true
+  - type: textarea
+    id: history
+    attributes:
+      label: History
+      description: >-
+        For a problem with moving files to the Recycle Bin or emptying it, the lines from
+        %LOCALAPPDATA%\Deox\data\actions.log (also under History in the app). They hold paths,
+        so remove anything you do not want to share.
+      render: text

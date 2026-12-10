@@ -9,6 +9,7 @@
 <div align="center">
 
 [![Latest release](https://img.shields.io/github/v/release/StrahinjaPonjevic/Deox)](https://github.com/StrahinjaPonjevic/Deox/releases/latest)
+[![Tests](https://img.shields.io/github/actions/workflow/status/StrahinjaPonjevic/Deox/ci.yml?branch=main&label=tests)](https://github.com/StrahinjaPonjevic/Deox/actions/workflows/ci.yml)
 [![MIT License](https://img.shields.io/github/license/StrahinjaPonjevic/Deox)](LICENSE)
 ![Windows 10 and 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
 
@@ -109,6 +110,10 @@ reason = "Shown to the user next to the item."
 ```
 
 More fields narrow a rule: `min_size_mb` leaves smaller matches alone, `exclude_glob` names paths the rule skips although `path_glob` matches them, and `skip_in_use = true` leaves out files another program has open. With `kind = "dir"` a matching folder becomes a single finding, offered only when nothing around it changed for `min_age_days`. Such a rule can also ask for a project file with `beside_glob`: `bin` and `obj`, for instance, count as .NET build output only next to a `.csproj`. A rule that points into a protected folder has no effect unless the folder is on the allowlist in [core/src/protect.rs](core/src/protect.rs).
+
+## Contributing
+
+A new cleanup rule is the easiest way to help: it is a few lines of data, and you can try it without building Deox. [CONTRIBUTING.md](CONTRIBUTING.md) shows how, and how to report a bug or change the code.
 
 ## License
 

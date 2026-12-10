@@ -1,0 +1,25 @@
+name: Tests
+
+# Every push to main and every pull request runs the tests that a release runs before it builds.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Update Rust
+        run: rustup update stable --no-self-update; rustup default stable
+
+      - name: Test
+        run: cargo test --workspace --locked

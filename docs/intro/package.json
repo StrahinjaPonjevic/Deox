@@ -1,0 +1,18 @@
+{
+  "name": "deox-intro",
+  "private": true,
+  "description": "The intro animation in the README, made from pictures the app draws of itself.",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "gif": "remotion render src/index.ts Intro out/frames --sequence --image-format=png --scale=0.75 && node encode-gif.mjs out/frames ../intro.gif"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.549",
+    "@remotion/fonts": "4.0.549",
+    "gifenc": "1.0.3",
+    "pngjs": "7.0.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.549"
+  }
+}

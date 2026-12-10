@@ -1,6 +1,27 @@
 # Deox
 
-Deox scans a disk or folder on Windows 11 and shows what takes space and is probably unnecessary: temporary files, application caches, development artifacts such as `node_modules` and build output, large files that were forgotten (archives, disc images, virtual disks and installers over 100 MB in your user folder, unchanged for six months), duplicate files and preinstalled bloatware. Every item comes with a reason and a safety level.
+**See what fills your Windows disk, and clean it up without the risk.**
+
+[![Latest release](https://img.shields.io/github/v/release/StrahinjaPonjevic/Deox)](https://github.com/StrahinjaPonjevic/Deox/releases/latest)
+[![MIT License](https://img.shields.io/github/license/StrahinjaPonjevic/Deox)](LICENSE)
+![Windows 10 and 11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
+
+<p align="center">
+  <img src="docs/intro.gif" alt="Deox scanning a user folder, showing it in Disk Explorer and listing cleanup suggestions" width="880">
+</p>
+
+<p align="center">
+  <a href="https://github.com/StrahinjaPonjevic/Deox/releases/latest"><b>Download for Windows</b></a> · one file, no installer
+</p>
+
+- **Fast.** A whole `C:` drive, about 680,000 files, in around 4 seconds on a laptop with an NVMe SSD.
+- **Every suggestion explained.** Each item says why it is there and how safe it is to remove.
+- **Nothing lost by accident.** Items go to the Recycle Bin, never straight to deletion, and a preview runs every check first.
+- **Yours alone.** Everything runs locally: no account, no network access, no telemetry.
+
+## What it does
+
+Deox scans a disk or folder on Windows 10 or 11 and shows what takes space and is probably unnecessary: temporary files, application caches, development artifacts such as `node_modules` and build output, large files that were forgotten (archives, disc images, virtual disks and installers over 100 MB in your user folder, unchanged for six months), duplicate files, empty folders and files, and preinstalled bloatware. Every item comes with a reason and a safety level.
 
 **Deox suggests, you decide.** Nothing is deleted without your confirmation, and cleaning only moves items to the Recycle Bin. Emptying the bin is a separate step: *Empty Recycle Bin* (after a move, or in *History*) shows how much it holds and asks first, because that cannot be undone. Everything runs locally; there is no network access and no telemetry.
 
@@ -8,7 +29,11 @@ A running scan can be paused and resumed (Space) or cancelled.
 
 **Quick scan** reads only where clutter collects (temporary files, `%LOCALAPPDATA%`, application and package caches, Downloads) and takes seconds. It lists suggestions only: it does not look for duplicates or measure whole folders, so there is nothing to explore.
 
+![Disk Explorer: a directory tree and a list of file types above a treemap of the scanned folder](docs/explorer.png)
+
 Results open in **Disk Explorer**. Above is a directory tree of every folder and file, largest first, with sizes, shares, file counts and the time of the last change; arrow keys walk it. Below is a treemap: folders and files are rectangles sized by the space they take, tinted where Deox suggests removing them (Safe or Review). Selecting in one shows the same place in the other. Beside the tree, a list shows how much space each file extension takes; click one to point its files out in the map. The map is colored by file type (the three largest types, the rest neutral) or by cleanup status. Click a rectangle to open its folder, or send it to the **Cleanup** tab as a filter. A right click on a row or a rectangle also offers *Open in Explorer* and *Copy path*. The Cleanup tab lists the suggestions, and its title shows how many items are selected.
+
+![Cleanup: suggestions grouped by kind, each with its size, safety level and place](docs/cleanup.png)
 
 Duplicate files are listed in groups: the copy that stays, a protected one if there is any and otherwise the oldest, and under it the spare copies, which are never preselected. A spare copy is moved only while the kept one is unchanged since the scan and is not being removed itself, alone or with its folder. Files that are only in cloud storage, such as OneDrive files not downloaded to this computer, are not compared, because reading them would download them.
 
@@ -34,7 +59,7 @@ System and personal folders (Windows, Program Files, ProgramData, Documents, Pic
 
 ## Download
 
-Each release on the [Releases](https://github.com/StrahinjaPonjevic/Deox/releases) page has `deox-<version>-windows-x64.exe`, a single program that needs no installation, and its SHA-256 checksum. To check the download in PowerShell:
+Each release on the [Releases](https://github.com/StrahinjaPonjevic/Deox/releases) page has `deox-<version>-windows-x64.exe`, a single program that needs no installation, and its SHA-256 checksum. It runs on 64-bit Windows 10 and 11, and is developed and tested on Windows 11. To check the download in PowerShell:
 
 ```powershell
 (Get-FileHash .\deox-<version>-windows-x64.exe -Algorithm SHA256).Hash
@@ -50,6 +75,8 @@ Requires a recent stable Rust toolchain on Windows.
 cargo run --release -p deox
 cargo test --workspace
 ```
+
+The pictures in `docs/` are drawn by the app itself from a made-up user folder. After a change to the screens, make them again with `$env:DEOX_README = 1; cargo test -p deox readme_pictures` (needs a GPU). The intro animation is a [Remotion](https://www.remotion.dev) project in `docs/intro` made from those pictures: run `npm install`, then `npm run gif` there (needs Node.js).
 
 To publish a release, push a tag that starts with `v`, such as `v0.1.0`. The release workflow tests the code, builds the program and attaches it to a new GitHub release for that tag.
 

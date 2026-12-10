@@ -4,3 +4,6 @@
 target/
 *.log
 Thumbs.db
+node_modules/
+docs/intro/public/
+docs/intro/out/

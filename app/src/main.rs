@@ -2025,3 +2025,6 @@ fn matches_filter(finding: &Finding, needle: &str) -> bool {
 
 #[cfg(test)]
 mod screens_test;
+
+#[cfg(test)]
+mod readme_pictures;
